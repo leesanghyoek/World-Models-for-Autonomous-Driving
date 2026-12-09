@@ -9,7 +9,7 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = "https://github.com/leesanghyoek/World-Models-for-Autonomous-Driving.git"
-FEAT_VER = "dinov3_s16_512x256_crop60_pool8x8_v1"
+FEAT_VER = "dinov3_splus16_512x256_crop60_pool8x8_v1"   # notebook mã hoá đã chạy DINOv3 ViT-S+/16
 
 # ----------------------------------------------------------------------------- ô dùng chung
 RCLONE_CELL = r'''
@@ -172,6 +172,10 @@ from prep.drivable import DrivableMaps, check_alignment
 a.md("""## Ô 5. Đã làm tới đâu?
 Nếu Drive đã có `index.npz` và `labels.npy` thì bỏ qua phần ghép cảnh và nhãn (Ô 6–7, 9, 11–13), chỉ gom đặc trưng cam còn thiếu.""")
 a.code(r'''
+if not co_tren_drive(SRC_FEAT):
+    raise RuntimeError(f"Không thấy {SRC_FEAT}. Trong navsim_feat có: "
+                       f"{rclone('lsf', 'gdrive:navsim_feat', '--dirs-only').stdout.split()} → sửa FEAT_VER ở Ô 1.")
+print("đặc trưng:", SRC_FEAT, "| encoder:", json.loads(rclone("cat", f"{SRC_FEAT}/meta.json").stdout)["encoder"])
 co = set(rclone("lsf", DST, "--files-only").stdout.split()) if co_tren_drive(DST) else set()
 DA_CO_CANH = {"index.npz", "meta.json", "vocab.npy", "labels.npy", "label_mask.npy", "bev.npy", "bev_mask.npy"} <= co
 CAM_THIEU = [c for c in CAMS_LUU if f"frames_{c}.npy" not in co]
