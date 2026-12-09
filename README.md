@@ -1,0 +1,71 @@
+# World Model cho xe tự lái trên NAVSIM (đồ án)
+
+Mô hình chọn quỹ đạo 4 s cho xe, theo **cấu hình B** của đồ án:
+
+- ⑦ chấm nhanh 256 quỹ đạo mẫu (kiểu Hydra-MDP).
+- ⑥ "tưởng tượng" 2 s tới cho 16 ứng viên rồi chấm lại (kiểu WoTE).
+- Khối gộp điểm chọn quỹ đạo cuối.
+
+Đặc trưng ảnh ① là DINOv3 ViT-S/16, đã mã hoá sẵn: mỗi ảnh 8 × 8 = 64 token × 384.
+
+| Khối | Vào → Ra | Tham số |
+|---|---|---|
+| ② gộp + nhúng camera/thời điểm/vị trí | `[B, n_img, 384]` (n_img = 128 với 1 cam, 256 với 3 cam) | ≈ 0.1M |
+| ③ Ego MLP | 20 số → `[B, 1, 384]` | ≈ 0.1M |
+| ⑤ Fusion, 4 lớp Transformer | `[B, 1 + n_img, 384]` → z_t | ≈ 7.1M |
+| ④ mã hoá quỹ đạo | `[…, 8, 4]` → `[…, 384]` | ≈ 0.16M |
+| ⑦ Planner, 2 lớp giải mã + 6 đầu MLP | 256 quỹ đạo → `[B, 256, 6]` → Score → top-16 | ≈ 5.6M |
+| ⑥ World model, 6 lớp AdaLN-Zero, 66 token | `[B·K, 66, 384]` → ẑ `[B, K, 64, 384]`, 5 điểm | ≈ 16.7M |
+| ⑧ Đầu BEV (chỉ khi train) | z_t → `[B, 3, 64, 64]` | ≈ 5M |
+
+Chọn quỹ đạo: `Final = Score₇ + λ·log ŝ`, lấy argmax, tra `vocab`, ra `[B, 8, 3]`.
+
+Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
+
+## Chạy trên Kaggle
+
+| Bước | Notebook | Máy | Ra |
+|---|---|---|---|
+| 0 | `ma_hoa_dinov3` (repo đồ án) | GPU | `My Drive/navsim_feat/<phiên bản>/…/CAM_xx.npy` |
+| 1 | `notebooks/01_chuan_bi_du_lieu.ipynb` | CPU | `My Drive/navsim_scene/<phiên bản>/navtrain_50000/` |
+| 2 | `notebooks/02_train.ipynb` | GPU T4 | `My Drive/navsim_ckpt/<RUN>/{last,best}.pt` |
+
+Cả hai notebook cần secret `RCLONE_CONF`, tức file cấu hình rclone đã dùng để tải dữ liệu lên Drive. Notebook tự `git clone` repo này.
+
+**Từ 1 cam lên 3 cam:**
+1. Chạy lại notebook 01 với `CAMS_LUU = ["CAM_F0", "CAM_L0", "CAM_R0"]`. Notebook chỉ gom thêm đặc trưng, cảnh và nhãn giữ nguyên.
+2. Ở notebook 02, đặt `CAMS` như trên và `INIT_FROM = "<run 1 cam>/best.pt"`.
+
+## Định dạng thư mục dữ liệu (notebook 01 tạo)
+
+| File | Shape, kiểu | Nội dung |
+|---|---|---|
+| `index.npz` | `token`, `log` `[N]`; `ego [N, 20]`; `gt [N, 8, 3]`; `row_t`, `row_tm`, `row_fut [N]`; `split [N]` | trạng thái xe, quỹ đạo thật (hệ xe lúc t), hàng khung t / t − 0.5 s / t + 2 s (−1 = thiếu), 0 = train, 1 = val |
+| `frames_CAM_xx.npy` | `[M, 64, 384]` fp16 | đặc trưng mỗi khung; cam bên được gộp còn 32 token lúc đọc |
+| `frames_ok_CAM_xx.npy` | `[M]` uint8 | khung đã có đặc trưng |
+| `frame_keys_CAM_xx.txt` | M dòng | khoá `log_name/mã_file` của từng hàng (đủ 8 cam) |
+| `vocab.npy` | `[256, 8, 4]` | k-means trên quỹ đạo thật (x, y, cos θ, sin θ) |
+| `labels.npy` | `[N, 257, 5]` fp16 | NC, DAC, TTC, EP, C của 256 vocab và quỹ đạo thật (hàng 256) |
+| `label_mask.npy` | `[N, 5]` | điểm nào có nhãn (DAC = 0 nếu không có bản đồ) |
+| `bev.npy` | `[N, 3, 64, 64]` uint8 | xe/vật cản, người, mặt đường; ô 1 m; hàng 0 = phía trước; cột 0 = bên trái |
+| `bev_mask.npy`, `meta.json` | | |
+
+**Nhãn PDM là bản xấp xỉ** (`prep/labels.py`). Nó tính va chạm bằng hộp chữ nhật xoay ở 8 bước × 0.5 s, mặt đường lấy từ bản đồ nuPlan, và dùng các ngưỡng comfort của navsim v1.1. Bản này không có bộ điều khiển LQR và không có tuyến đường thật. Vì vậy PDMS in ra khi train chỉ để so sánh các lần chạy, không phải điểm NAVSIM chính thức.
+
+## Kiểm tra code
+
+```bash
+python3 tests/test_prep.py        # chỉ cần numpy + PIL: đọc pickle an toàn, cảnh, khung, vocab, nhãn PDM, BEV
+python tests/smoke_model.py       # cần PyTorch (notebook 02, Ô 5): shape, tham số, loss giảm, 1 cam → 3 cam
+python3 notebooks/make_notebooks.py   # sinh lại 2 notebook
+```
+
+## Cấu trúc
+
+```
+wmad/   config.py  model.py (②③④⑤⑦⑥⑧)  losses.py  data.py  train.py  viz.py  fake.py
+prep/   meta.py (pickle an toàn, cảnh 14 khung)  labels.py (nhãn PDM xấp xỉ, BEV, k-means)
+        drivable.py (bản đồ nuPlan)  build.py (ghép cảnh, bảng khung)
+tests/  test_prep.py  smoke_model.py
+notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu.ipynb, 02_train.ipynb
+```
