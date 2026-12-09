@@ -6,7 +6,7 @@ Mô hình chọn quỹ đạo 4 s cho xe, theo **cấu hình B** của đồ án
 - ⑥ "tưởng tượng" 2 s tới cho 16 ứng viên rồi chấm lại (kiểu WoTE).
 - Khối gộp điểm chọn quỹ đạo cuối.
 
-Đặc trưng ảnh ① là DINOv3 ViT-S/16, đã mã hoá sẵn: mỗi ảnh 8 × 8 = 64 token × 384.
+Đặc trưng ảnh ① là DINOv3 ViT-S+/16 (`dinov3_splus16_…`), đã mã hoá sẵn: mỗi ảnh 8 × 8 = 64 token × 384.
 
 | Khối | Vào → Ra | Tham số |
 |---|---|---|
@@ -27,7 +27,7 @@ Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
 | Bước | Notebook | Máy | Ra |
 |---|---|---|---|
 | 0 | `ma_hoa_dinov3` (repo đồ án) | GPU | `My Drive/navsim_feat/<phiên bản>/…/CAM_xx.npy` |
-| 1 | `notebooks/01_chuan_bi_du_lieu.ipynb` | CPU | `My Drive/navsim_scene/<phiên bản>/navtrain_50000/` |
+| 1 | `notebooks/01_chuan_bi_du_lieu.ipynb` | CPU | `My Drive/navsim_scene/dinov3_splus16_512x256_crop60_pool8x8_v1/navtrain_50000/` |
 | 2 | `notebooks/02_train.ipynb` | GPU T4 | `My Drive/navsim_ckpt/<RUN>/{last,best}.pt` |
 
 Cả hai notebook cần secret `RCLONE_CONF`, tức file cấu hình rclone đã dùng để tải dữ liệu lên Drive. Notebook tự `git clone` repo này.
