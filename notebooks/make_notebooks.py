@@ -139,7 +139,11 @@ REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"          # thư mục đặc trưng do notebook mã hoá tạo
 CAMS_LUU = ["CAM_F0"]            # 3 cam: ["CAM_F0", "CAM_L0", "CAM_R0"]
 N_CANH = 50000                   # số cảnh lấy (None = tất cả cảnh có đặc trưng). Sổ tay: 50k là mức chính
-TEN_BO = f"navtrain_{{N_CANH or 'all'}}"
+# Khung t − 0.5 s nằm trong gói navtrain_history. Nếu nhóm này chưa mã hoá xong:
+#   "bo"     = bỏ cảnh thiếu khung t − 0.5 s (đúng thiết kế, cần history)
+#   "dung_t" = tạm dùng khung t thay cho t − 0.5 s để train ngay (ghi vào thư mục riêng, đuôi _chi_t)
+THIEU_TM05 = "bo"
+TEN_BO = f"navtrain_{{N_CANH or 'all'}}" + ("_chi_t" if THIEU_TM05 == "dung_t" else "")
 
 SRC_RAW = "gdrive:navsim_raw"
 SRC_FEAT = f"gdrive:navsim_feat/{{FEAT_VER}}"
@@ -226,7 +230,10 @@ Chỉ dùng gói đã có `done.json`. Tải các file `CAM_xx.txt` (nhỏ) đ�
 a.code(r'''
 done = rclone("lsf", "-R", "--files-only", "--include", "done.json", SRC_FEAT).stdout.split()
 GOI = sorted(p.rsplit("/", 1)[0] for p in done if p.startswith("navtrain_"))
-print(f"{len(GOI)} gói navtrain đã mã hoá:", GOI[:3], "…")
+for nhom in ("navtrain_current", "navtrain_history"):
+    tho = [x for x in rclone("lsf", f"{SRC_RAW}/{nhom}", "--files-only").stdout.split() if x.endswith(".tgz")]
+    ma = [g for g in GOI if g.startswith(nhom + "/")]
+    print(f"{nhom:17s}: {len(tho):2d}/32 gói gốc trên Drive, {len(ma):2d} gói đã mã hoá")
 CAN = sorted(set(CAMS_LUU) | {"CAM_F0"})
 inc = sum([["--include", f"navtrain_*/*/{c}.txt"] for c in CAN], [])
 rclone("copy", SRC_FEAT, "/tmp/feat_txt", *inc, "--transfers", "16")
@@ -239,11 +246,18 @@ Giữ cảnh có đặc trưng F0 lúc t và t − 0.5 s; lấy ngẫu nhiên `N
 Tách val theo log (≈ 5 % log).""")
 a.code(r'''
 if not DA_CO_CANH:
-    SEL = build.select_scenes(REC, AVAIL["CAM_F0"], N_CANH)
-    RT, RTM, RFUT, FKEYS = build.frame_table(SEL, AVAIL["CAM_F0"])
-    META = build.save_index(OUT, SEL, RT, RTM, RFUT, FKEYS, {"feat_ver": FEAT_VER, "nhan": "pdm_xap_xi_v1"})
-    print(json.dumps({k: META[k] for k in ("n_scenes", "n_frames", "has_fut", "val_ratio")}, indent=1))
-    print(f"(có {len(REC)} cảnh navtrain, {sum(1 for r in REC if r['keys']['CAM_F0'][0] in AVAIL['CAM_F0'])} cảnh đã có đặc trưng)")
+    CD = build.diagnose(REC, AVAIL["CAM_F0"])
+    print(json.dumps(CD, ensure_ascii=False, indent=1))
+    if CD["có khung t"] == 0:
+        raise RuntimeError("Không cảnh nào có đặc trưng khung t: kiểm tra Ô 8 (gói navtrain_current đã mã hoá chưa, FEAT_VER đúng chưa).")
+    if CD["có cả t và t − 0.5 s"] == 0 and THIEU_TM05 == "bo":
+        raise RuntimeError("Có khung t nhưng thiếu khung t − 0.5 s (gói navtrain_history chưa mã hoá). Chờ mã hoá history, "
+                           "hoặc đặt THIEU_TM05 = \"dung_t\" ở Ô 1 để train tạm chỉ với khung t.")
+    SEL = build.select_scenes(REC, AVAIL["CAM_F0"], N_CANH, need_tm=(THIEU_TM05 == "bo"))
+    RT, RTM, RFUT, FKEYS, N_THAY = build.frame_table(SEL, AVAIL["CAM_F0"])
+    META = build.save_index(OUT, SEL, RT, RTM, RFUT, FKEYS, {"feat_ver": FEAT_VER, "nhan": "pdm_xap_xi_v1",
+                                                             "tm05_dung_tam_khung_t": N_THAY / max(len(SEL), 1)})
+    print(json.dumps({k: META[k] for k in ("n_scenes", "n_frames", "has_fut", "val_ratio", "tm05_dung_tam_khung_t")}, indent=1))
 FKEYS = {c: open(f"{OUT}/frame_keys_{c}.txt").read().split() for c in build.ALL_CAMS}
 M = len(FKEYS["CAM_F0"])
 print("số khung:", M)
@@ -370,7 +384,7 @@ import numpy as np
 
 REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"
-DATA = f"gdrive:navsim_scene/{{FEAT_VER}}/navtrain_50000"   # thư mục notebook 01 đã tạo
+DATA = f"gdrive:navsim_scene/{{FEAT_VER}}/navtrain_50000"   # thư mục notebook 01 đã tạo (thêm đuôi _chi_t nếu 01 dùng THIEU_TM05 = "dung_t")
 CAMS = ["CAM_F0"]                 # 3 cam: ["CAM_F0", "CAM_L0", "CAM_R0"]
 RUN = "f0_v1"                     # tên lần chạy; checkpoint ở gdrive:navsim_ckpt/<RUN>
 INIT_FROM = None                  # vd. "f0_v1/best.pt" khi train 3 cam từ mô hình 1 cam

@@ -50,9 +50,20 @@ def read_avail(txt_by_archive):
     return avail
 
 
-def select_scenes(records, avail_f0, max_scenes=None, seed=0):
-    """Giữ cảnh có đặc trưng F0 lúc t và t − 0.5 s. Lấy ngẫu nhiên tối đa max_scenes (trải đều các log)."""
-    keep = [r for r in records if r["keys"]["CAM_F0"][0] in avail_f0 and r["keys"]["CAM_F0"][1] in avail_f0]
+def diagnose(records, avail_f0):
+    """Đếm cảnh theo khung nào có đặc trưng, để biết vì sao bị loại."""
+    k = [r["keys"]["CAM_F0"] for r in records]
+    return {"cảnh navtrain có metadata": len(records),
+            "có khung t": sum(a[0] in avail_f0 for a in k),
+            "có khung t − 0.5 s": sum(a[1] in avail_f0 for a in k),
+            "có cả t và t − 0.5 s": sum(a[0] in avail_f0 and a[1] in avail_f0 for a in k),
+            "có khung t + 2 s": sum(a[2] in avail_f0 for a in k)}
+
+
+def select_scenes(records, avail_f0, max_scenes=None, seed=0, need_tm=True):
+    """Giữ cảnh có đặc trưng F0 lúc t (và t − 0.5 s nếu need_tm). Lấy ngẫu nhiên tối đa max_scenes."""
+    keep = [r for r in records if r["keys"]["CAM_F0"][0] in avail_f0
+            and (not need_tm or r["keys"]["CAM_F0"][1] in avail_f0)]
     if max_scenes and len(keep) > max_scenes:
         rng = np.random.default_rng(seed)
         keep = [keep[i] for i in sorted(rng.choice(len(keep), max_scenes, replace=False))]
@@ -61,20 +72,25 @@ def select_scenes(records, avail_f0, max_scenes=None, seed=0):
 
 def frame_table(records, avail_f0):
     """Mỗi khung (t, t − 0.5, t + 2 nếu có đặc trưng) một hàng, bỏ trùng theo khoá F0.
-    Ra: row_t, row_tm, row_fut [N] (−1 = thiếu), frame_keys {cam: [M khoá]}."""
+    Thiếu khung t − 0.5 s thì dùng tạm hàng của khung t (cảnh đứng yên 0.5 s).
+    Ra: row_t, row_tm, row_fut [N] (row_fut −1 = thiếu), frame_keys {cam: [M khoá]}, số cảnh phải dùng tạm."""
     rows, keys = {}, {c: [] for c in ALL_CAMS}
     R = np.full((len(records), 3), -1, np.int64)
+    n_thay = 0
     for i, r in enumerate(records):
         for j in range(3):
             k0 = r["keys"]["CAM_F0"][j]
-            if j == 2 and k0 not in avail_f0:
+            if j > 0 and k0 not in avail_f0:
+                if j == 1:
+                    R[i, 1] = R[i, 0]
+                    n_thay += 1
                 continue
             if k0 not in rows:
                 rows[k0] = len(rows)
                 for c in ALL_CAMS:
                     keys[c].append(r["keys"][c][j])
             R[i, j] = rows[k0]
-    return R[:, 0], R[:, 1], R[:, 2], keys
+    return R[:, 0], R[:, 1], R[:, 2], keys, n_thay
 
 
 def plan_fill(frame_keys_cam, avail_cam):
