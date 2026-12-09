@@ -89,7 +89,15 @@ def main():
         f.write("\n".join(keys_all[::-1]) + "\n")
     avail = build.read_avail({0: txt})
     sel = build.select_scenes(recs, avail)
-    rt, rtm, rfut, fkeys = build.frame_table(sel, avail)
+    rt, rtm, rfut, fkeys, n_thay = build.frame_table(sel, avail)
+    check(n_thay == 0, "không cảnh nào phải dùng tạm khung t")
+    # chỉ có khung t (gói history chưa mã hoá): need_tm=False giữ được cảnh, t − 0.5 s dùng tạm khung t
+    only_t = {rr["keys"]["CAM_F0"][0]: (0, i) for i, rr in enumerate(recs[::3])}
+    d = build.diagnose(recs, only_t)
+    check(d["có cả t và t − 0.5 s"] == 0 and not build.select_scenes(recs, only_t), f"chẩn đoán: {d}")
+    s2 = build.select_scenes(recs, only_t, need_tm=False)
+    a2, b2, _, _, n2 = build.frame_table(s2, only_t)
+    check(len(s2) == len(only_t) and n2 == len(s2) and (a2 == b2).all(), f"need_tm=False: {len(s2)} cảnh, t − 0.5 s = t")
     check(len(sel) == len(recs) and (rfut >= 0).mean() > 0.7, f"bảng khung: {len(fkeys['CAM_F0'])} khung, có t+2 s: {(rfut >= 0).mean():.0%}")
     check(all(fkeys["CAM_F0"][rt[i]] == sel[i]["keys"]["CAM_F0"][0] for i in range(len(sel))), "hàng khung khớp khoá")
     plan = build.plan_fill(fkeys["CAM_F0"], avail)
