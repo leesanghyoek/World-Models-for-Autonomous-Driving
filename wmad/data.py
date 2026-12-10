@@ -42,6 +42,9 @@ class SceneData(Dataset):
             self.frames[c] = np.load(p, mmap_mode="r")
             self.ok[c] = np.load(os.path.join(root, f"frames_ok_{c}.npy"))
         self.labels = np.load(os.path.join(root, "labels.npy"), mmap_mode="r")
+        if self.meta.get("nhan") == "pdm_xap_xi_v1":     # EP bản v1 bị thấp: sửa khi nạp (≈ 130 MB RAM)
+            from prep.labels import fix_ep_v1
+            self.labels = fix_ep_v1(self.labels).astype(np.float16)
         self.label_mask = np.load(os.path.join(root, "label_mask.npy"))
         self.bev = np.load(os.path.join(root, "bev.npy"), mmap_mode="r")
         self.bev_mask = np.load(os.path.join(root, "bev_mask.npy"))

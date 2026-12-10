@@ -132,6 +132,7 @@ def main():
     print("     nhãn [NC DAC TTC EP C]:\n", np.round(L, 2))
     check(L[0, 0] == 0 and L[1, 0] == 1 and L[2, 0] == 1, "NC: đi thẳng đâm xe đứng yên, đổi làn và phanh thì không")
     check(L[3, 1] == 0 and L[1, 1] == 1, "DAC: lao ra khỏi đường = 0")
+    check(np.allclose(labels.fix_ep_v1(L[None])[0], L), "fix_ep_v1 không đổi nhãn đã theo cách tính mới")
     check(L[2, 3] < 0.6 and L[1, 3] > 0.9, "EP: phanh tiến ít hơn đổi làn")
     P = labels.pdms(L)
     check(P[1] > P[2] > P[0] == 0, f"PDMS xấp xỉ: đổi làn {P[1]:.2f} > phanh {P[2]:.2f} > đi thẳng {P[0]:.2f}")

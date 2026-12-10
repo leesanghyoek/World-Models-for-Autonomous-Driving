@@ -259,7 +259,7 @@ if not DA_CO_CANH:
                            "hoặc đặt THIEU_TM05 = \"dung_t\" ở Ô 1 để train tạm chỉ với khung t.")
     SEL = build.select_scenes(REC, AVAIL["CAM_F0"], N_CANH, need_tm=(THIEU_TM05 == "bo"))
     RT, RTM, RFUT, FKEYS, N_THAY = build.frame_table(SEL, AVAIL["CAM_F0"])
-    META = build.save_index(OUT, SEL, RT, RTM, RFUT, FKEYS, {"feat_ver": FEAT_VER, "nhan": "pdm_xap_xi_v1",
+    META = build.save_index(OUT, SEL, RT, RTM, RFUT, FKEYS, {"feat_ver": FEAT_VER, "nhan": "pdm_xap_xi_v2",
                                                              "tm05_dung_tam_khung_t": N_THAY / max(len(SEL), 1)})
     print(json.dumps({k: META[k] for k in ("n_scenes", "n_frames", "has_fut", "val_ratio", "tm05_dung_tam_khung_t")}, indent=1))
 FKEYS = {c: open(f"{OUT}/frame_keys_{c}.txt").read().split() for c in build.ALL_CAMS}
