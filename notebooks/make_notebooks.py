@@ -421,11 +421,15 @@ Kiểm tra shape từng khối, số tham số (⑤ ≈ 7.1M, ⑥ ≈ 16M), loss
 Kết quả mong đợi: dòng cuối `Chạy thử thành công.`""")
 b.code(r'''
 if CHAY_THU:
-    from tests.smoke_model import main as chay_thu
-    chay_thu("/tmp/smoke")
+    # nạp theo đường dẫn file: trên Kaggle tên "tests" có thể trùng một gói khác đã cài sẵn
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("smoke_model", f"{CODE}/tests/smoke_model.py")
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    smoke.main("/tmp/smoke")
 ''')
 b.md("""## Ô 6. Tải dữ liệu từ Drive về đĩa Kaggle
-Chỉ tải file cần cho các cam đang dùng. 50k cảnh, 1 cam ≈ 8–10 GB.""")
+Chỉ tải file cần cho các cam đang dùng. 50k cảnh, 1 cam ≈ 5 GB.""")
 b.code(r'''
 t = time.time()
 can = ["index.npz", "meta.json", "vocab.npy", "labels.npy", "label_mask.npy", "bev.npy", "bev_mask.npy"]
