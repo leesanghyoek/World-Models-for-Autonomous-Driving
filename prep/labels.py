@@ -182,14 +182,28 @@ def pdm_labels(trajs, gt, agents, v0, raster=None):
         ttc[bad.any(axis=(1, 2))] = 0.0
     ttc[nc < 1] = 0.0
 
-    # EP: tiến độ dọc đường người lái, chia cho tiến độ lớn nhất trong các quỹ đạo an toàn
-    prog = progress_along(centerline(gt), trajs[:, -1, :2])
-    safe = (nc == 1) & (dac == 1)
-    pmax = prog[safe].max() if safe.any() else 0.0
-    ep = np.ones(T) if pmax < 5.0 else np.clip(prog / pmax, 0, 1)
-
+    # EP: tiến độ dọc đường người lái, chia cho tiến độ lớn nhất trong các quỹ đạo "làm được":
+    # NC, DAC, TTC đều 1 và êm (C = 1, tức tăng tốc được từ vận tốc hiện tại), cộng quỹ đạo thật (hàng cuối).
+    # Bản v1 chỉ đòi NC, DAC: quỹ đạo vocab phóng 58 m từ xe đang đứng cũng tính, làm EP quỹ đạo thật chỉ còn ≈ 0.52.
     cm = comfort(trajs, v0)
+    prog = progress_along(centerline(gt), trajs[:, -1, :2])
+    safe = (nc == 1) & (dac == 1) & (ttc == 1) & (cm == 1)
+    safe[-1] = True
+    pmax = prog[safe].max()
+    ep = np.ones(T) if pmax < 5.0 else np.clip(prog / pmax, 0, 1)
     return np.stack([nc, dac, ttc, ep, cm], -1).astype(np.float32)
+
+
+def fix_ep_v1(lab):
+    """Đổi nhãn bản pdm_xap_xi_v1 sang cách tính EP mới mà không cần tính lại hình học.
+    lab [N, T, 5], hàng cuối = quỹ đạo thật. EP_v1 = prog / pmax_v1, nên EP_mới = EP_v1 / max(EP_v1 trên tập làm được)."""
+    lab = np.array(lab, np.float32)
+    nc, dac, ttc, ep, cm = (lab[..., i] for i in range(5))
+    safe = (nc == 1) & (dac == 1) & (ttc == 1) & (cm == 1)
+    safe[:, -1] = True
+    m = np.where(safe, ep, 0).max(1, keepdims=True)
+    lab[..., 3] = np.where(m > 0, np.clip(ep / np.maximum(m, 1e-6), 0, 1), 1.0)
+    return lab
 
 
 def pdms(lab):
