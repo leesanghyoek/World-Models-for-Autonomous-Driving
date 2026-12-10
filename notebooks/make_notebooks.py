@@ -812,7 +812,8 @@ chay([UV, "pip", "install", "-q", "-p", PY, "-r", "/tmp/nv_req.txt", "--extra-in
       "--index-strategy", "unsafe-best-match"])
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "VIRTUAL_ENV", "CONDA"))}
 ENV.update(PYTHONPATH=f"{NUPLAN_DIR}:{NAVSIM_DIR}", NUPLAN_MAPS_ROOT=MAPS_ROOT, NUPLAN_MAP_VERSION="nuplan-maps-v1.0",
-           OPENSCENE_DATA_ROOT=DATA_ROOT, NAVSIM_EXP_ROOT=EXP, NAVSIM_DEVKIT_ROOT=NAVSIM_DIR, OMP_NUM_THREADS="1")
+           OPENSCENE_DATA_ROOT=DATA_ROOT, NAVSIM_EXP_ROOT=EXP, NAVSIM_DEVKIT_ROOT=NAVSIM_DIR, OMP_NUM_THREADS="1",
+           MPLBACKEND="Agg")   # Jupyter đặt backend inline, Python 3.9 không có → dùng Agg
 chay([PY, "-c", "import sys, numpy, shapely, geopandas; "
       "from navsim.evaluate.pdm_score import pdm_score; "
       "from navsim.planning.metric_caching.metric_cache_processor import MetricCacheProcessor; "
