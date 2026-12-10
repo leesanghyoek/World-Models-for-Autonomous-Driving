@@ -1,4 +1,4 @@
-"""Sinh 2 notebook Kaggle: 01_chuan_bi_du_lieu.ipynb (CPU) và 02_train.ipynb (GPU T4).
+"""Sinh 4 notebook Kaggle: 01_chuan_bi_du_lieu (CPU), 02_train (GPU T4), 03_du_doan_navtest (GPU), 04_cham_diem_navsim (CPU).
 
 Chạy:  python3 notebooks/make_notebooks.py     (kiểm tra cú pháp từng ô code)
 Sửa nội dung ô thì sửa ở đây rồi chạy lại, không sửa tay file .ipynb.
@@ -518,3 +518,389 @@ for i in np.linspace(0, len(ds_va) - 1, 6).astype(int):
     plt.show()
 ''')
 b.save("02_train.ipynb", gpu=True)
+
+
+# ----------------------------------------------------------------------------- ô dùng chung cho 03 và 04
+NAVSIM_GIT = "https://github.com/autonomousvision/navsim"
+TRICH_META_FN = r'''
+def trich_metadata(tgz_tren_drive, logs, thu_muc):
+    """Đọc thẳng file .tgz metadata trên Drive, chỉ giữ file .pkl của các log cần."""
+    os.makedirs(thu_muc, exist_ok=True)
+    co_san = {os.path.basename(p)[:-4] for p in glob.glob(f"{thu_muc}/*.pkl")}
+    if not set(logs) <= co_san:
+        unz = ["pigz", "-dc"] if shutil.which("pigz") else ["gzip", "-dc"]
+        p1 = subprocess.Popen([RCLONE, "--config", CONF, "cat", tgz_tren_drive, "--buffer-size", "64M"], stdout=subprocess.PIPE)
+        p2 = subprocess.Popen(unz, stdin=p1.stdout, stdout=subprocess.PIPE, bufsize=1 << 20)
+        p1.stdout.close()
+        n, t = 0, time.time()
+        with tarfile.open(fileobj=p2.stdout, mode="r|") as tf:
+            for m in tf:
+                ten = os.path.basename(m.name)
+                if m.isfile() and ten.endswith(".pkl") and ten[:-4] in logs:
+                    with open(f"{thu_muc}/{ten}", "wb") as f:
+                        shutil.copyfileobj(tf.extractfile(m), f)
+                    n += 1
+        p2.wait(); p1.wait()
+        print(f"giải nén {n} log trong {time.time() - t:.0f} s")
+    pk = sorted(p for p in glob.glob(f"{thu_muc}/*.pkl") if os.path.basename(p)[:-4] in logs)
+    print(f"có {len(pk)}/{len(logs)} log, {sum(os.path.getsize(p) for p in pk) / 1e9:.2f} GB")
+    return pk
+'''
+
+# ============================================================================= 03
+c = NB()
+c.md(rf"""
+# 03. Dự đoán quỹ đạo trên navtest (Kaggle, GPU)
+
+Chạy mô hình đã train (`gdrive:navsim_ckpt/<RUN>/best.pt`) trên **toàn bộ navtest** (≈ 12 146 cảnh, tập test chính thức của NAVSIM v1),
+rồi ghi quỹ đạo ra `gdrive:navsim_eval/navtest/<RUN>/du_doan.npz`. **Notebook 04 chấm điểm file này bằng bộ chấm navsim thật.**
+
+| Bước | Làm gì | Ra |
+|---|---|---|
+| Ô 5–6 | đọc `navtest.yaml`, giải nén metadata test, dựng cảnh (dùng lại `prep/` như navtrain) | 20 số trạng thái xe, quỹ đạo người lái |
+| Ô 7–8 | tra đặc trưng DINOv3 F0 của tập test (`navsim_feat/…/test_camera`), gom khung t và t − 0.5 s | `frames_CAM_F0.npy` |
+| Ô 9 | chạy `best.pt`, chọn quỹ đạo với λ = 0, 1, 2 | quỹ đạo `[8, 3]` mỗi cảnh |
+| Ô 10 | ghi `du_doan.npz` lên Drive | |
+
+Trong `du_doan.npz` có 5 phương án, mỗi cái `[N, 8, 3]`:
+`mo_hinh_lam0` (chỉ ⑦), `mo_hinh_lam1`, `mo_hinh_lam2` (⑦ + ⑥), `nguoi_lai` (quỹ đạo thật, để **kiểm tra bộ chấm**: phải ra ≈ 94.8),
+`van_toc_khong_doi` (mốc của navsim, phải ra ≈ 20.6).
+
+**Chuẩn bị:** Accelerator **GPU T4** (CPU cũng chạy được, chậm hơn), Internet **On**, secret `RCLONE_CONF`. Khoảng 20–30 phút.
+""")
+c.md("## Ô 1. Cấu hình")
+c.code(rf'''
+import os, re, io, sys, json, time, glob, shutil, zipfile, tarfile, subprocess
+import numpy as np
+
+REPO = "{REPO}"
+FEAT_VER = "{FEAT_VER}"
+RUN = "f0_v1"                     # lần train cần đánh giá (gdrive:navsim_ckpt/<RUN>)
+CKPT = "best.pt"
+LAMS = [0.0, 1.0, 2.0]
+NAVSIM_REF = "v1.1"
+NAVTEST_YAML = (f"https://raw.githubusercontent.com/autonomousvision/navsim/{{NAVSIM_REF}}/navsim/planning/script/config/"
+                "common/train_test_split/scene_filter/navtest.yaml")
+SRC_RAW = "gdrive:navsim_raw"
+SRC_FEAT = f"gdrive:navsim_feat/{{FEAT_VER}}"
+DST = f"gdrive:navsim_eval/navtest/{{RUN}}"
+RCLONE, CONF = "/tmp/rclone", "/tmp/rclone.conf"
+CODE = "/tmp/code"
+WORK = "/tmp/navtest"
+META_DIR = f"{{WORK}}/meta"
+N_WORKER = os.cpu_count() or 4
+os.makedirs(WORK, exist_ok=True)
+print("CPU:", N_WORKER, "| mô hình:", RUN, CKPT, "| ghi vào:", DST)
+''')
+c.md("## Ô 2. Cài rclone")
+c.code(RCLONE_CELL)
+c.md(CONF_MD)
+c.code(CONF_CELL)
+c.md("## Ô 4. Lấy code từ GitHub")
+c.code(REPO_CELL + r'''
+import torch
+from prep import build, meta
+from wmad.predict import load_checkpoint, predict, constant_velocity, l2_report
+print("torch", torch.__version__, "| GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "không có (chạy CPU)")
+''' + TRICH_META_FN)
+c.md("""## Ô 5. Danh sách cảnh navtest + metadata tập test
+`navtest.yaml` (navsim v1.1) ghi các log và token cảnh. Metadata lấy từ `navsim_raw/logs/openscene_metadata_test.tgz` (476 MB).""")
+c.code(r'''
+txt = subprocess.run(["curl", "-fsSL", NAVTEST_YAML], text=True, capture_output=True, check=True).stdout
+sf = meta.parse_scene_filter(txt)
+TOKENS, LOGS = set(sf["tokens"]), set(sf["log_names"])
+print(f"navtest: {len(TOKENS)} token, {len(LOGS)} log")
+PKL = trich_metadata(f"{SRC_RAW}/logs/openscene_metadata_test.tgz", LOGS, META_DIR)
+''')
+c.md("""## Ô 6. Dựng cảnh
+Giống navtrain: 14 khung (4 quá khứ + 10 tương lai), token = khung thứ 4. Mong đợi: số cảnh = số token trong yaml.""")
+c.code(r'''
+t = time.time()
+REC, ERR = build.collect_scenes(PKL, TOKENS, workers=N_WORKER)
+print(f"{len(REC)} cảnh / {len(TOKENS)} token trong yaml, {time.time() - t:.0f} s | log lỗi: {len(ERR)}", ERR[:3])
+thieu_meta = TOKENS - {r["token"] for r in REC}
+print("token không dựng được cảnh:", len(thieu_meta))
+r = REC[0]
+print("ví dụ:", r["token"], r["log"], "| v =", np.round(r["ego"][:2], 2).tolist(), "| quỹ đạo thật x:", np.round(r["gt"][:, 0], 1).tolist())
+''')
+c.md("""## Ô 7. Đặc trưng F0 của tập test
+Notebook mã hoá đã chạy cả 32 gói `test_camera`. Tải các file `CAM_F0.txt` (nhỏ) để biết khung nào ở gói nào.""")
+c.code(r'''
+done = rclone("lsf", "-R", "--files-only", "--include", "done.json", SRC_FEAT).stdout.split()
+GOI = sorted(p.rsplit("/", 1)[0] for p in done if p.startswith("test_camera/"))
+print(len(GOI), "gói test_camera đã mã hoá")
+rclone("copy", SRC_FEAT, "/tmp/feat_txt", "--include", "test_camera/*/CAM_F0.txt", "--transfers", "16")
+AVAIL = build.read_avail({g: f"/tmp/feat_txt/{g}/CAM_F0.txt" for g in GOI if os.path.exists(f"/tmp/feat_txt/{g}/CAM_F0.txt")})
+print(len(AVAIL), "khung có đặc trưng")
+print(json.dumps(build.diagnose(REC, AVAIL), ensure_ascii=False, indent=1))
+''')
+c.md("""## Ô 8. Gom khung t và t − 0.5 s
+Cảnh thiếu khung t − 0.5 s thì dùng tạm khung t. Cảnh thiếu cả khung t thì mô hình không chạy được: dùng quỹ đạo vận tốc không đổi
+(và in ra số cảnh như vậy; mong đợi 0).""")
+c.code(r'''
+t = time.time()
+SEL = build.select_scenes(REC, AVAIL, None, need_tm=False)
+RT, RTM, _, FKEYS, N_THAY = build.frame_table(SEL, AVAIL)
+M = len(FKEYS["CAM_F0"])
+print(f"{len(SEL)}/{len(REC)} cảnh có khung t | {N_THAY} cảnh dùng tạm khung t cho t − 0.5 s | {M} khung cần gom")
+FR = f"{WORK}/frames_CAM_F0.npy"
+out = np.lib.format.open_memmap(FR, "w+", np.float16, (M, 64, 384))
+ok = np.zeros(M, np.uint8)
+plan = build.plan_fill(FKEYS["CAM_F0"], AVAIL)
+for i, (g, (src, dst)) in enumerate(sorted(plan.items())):
+    r = rclone("copyto", f"{SRC_FEAT}/{g}/CAM_F0.npy", "/tmp/goi.npy")
+    if r.returncode != 0:
+        print("  lỗi tải", g, r.stderr[-300:]); continue
+    build.fill_from_archive(out, ok, "/tmp/goi.npy", src, dst)
+    os.remove("/tmp/goi.npy")
+    print(f"  {i + 1}/{len(plan)} {g}: {len(dst)} khung", flush=True)
+out.flush(); del out
+print(f"{ok.mean():.1%} khung có đặc trưng, {os.path.getsize(FR) / 1e9:.1f} GB, {time.time() - t:.0f} s")
+assert ok[RT].all(), "có cảnh thiếu đặc trưng khung t sau khi gom"
+''')
+c.md("""## Ô 9. Chạy mô hình
+`best.pt` của lần train `RUN`. Với mỗi cảnh: ⑦ chấm 256 quỹ đạo → top-16 → ⑥ chấm lại → chọn theo `Final = Score₇ + λ·log ŝ`.
+In thêm L2 so với người lái (chỉ để tham khảo; điểm chính là PDMS ở notebook 04).""")
+c.code(r'''
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+assert rclone("copyto", f"gdrive:navsim_ckpt/{RUN}/{CKPT}", "/tmp/ckpt.pt").returncode == 0, "không tải được checkpoint"
+model, cfg, EPOCH = load_checkpoint("/tmp/ckpt.pt", dev)
+print(f"{RUN}/{CKPT}: epoch {EPOCH}, cam {cfg.cams}")
+t = time.time()
+P = predict(model, np.load(FR, mmap_mode="r"), RT, RTM, np.stack([r["ego"] for r in SEL]), LAMS, dev=dev)
+print(f"xong {len(SEL)} cảnh trong {time.time() - t:.0f} s")
+
+TOK = np.array([r["token"] for r in REC])
+EGO = np.stack([r["ego"] for r in REC])
+GT = np.stack([r["gt"] for r in REC]).astype(np.float32)
+CV = constant_velocity(EGO)
+vi_tri = {r["token"]: i for i, r in enumerate(SEL)}
+co = np.array([t in vi_tri for t in TOK])
+j = np.array([vi_tri[t] for t in TOK[co]])
+KQ = {"token": TOK, "nguoi_lai": GT, "van_toc_khong_doi": CV}
+for l in LAMS:
+    a = CV.copy()
+    a[co] = P[f"lam{l:g}"][j]
+    KQ[f"mo_hinh_lam{l:g}"] = a
+print(f"{(~co).sum()} cảnh không có đặc trưng → dùng vận tốc không đổi")
+for k, v in KQ.items():
+    if k != "token":
+        print(f"  {k:18s}", {kk: round(vv, 2) for kk, vv in l2_report(v, GT).items()})
+''')
+c.md("## Ô 10. Ghi kết quả lên Drive")
+c.code(r'''
+os.makedirs(f"{WORK}/out", exist_ok=True)
+np.savez_compressed(f"{WORK}/out/du_doan.npz", **KQ)
+info = {"run": RUN, "ckpt": CKPT, "epoch": EPOCH, "feat_ver": FEAT_VER, "navsim_ref": NAVSIM_REF, "so_canh": int(len(TOK)),
+        "so_token_yaml": len(TOKENS), "canh_khong_dac_trung": int((~co).sum()), "tm05_dung_tam_khung_t": int(N_THAY),
+        "phuong_an": [k for k in KQ if k != "token"]}
+json.dump(info, open(f"{WORK}/out/thong_tin.json", "w"), ensure_ascii=False, indent=1)
+r = rclone("copy", f"{WORK}/out", DST)
+print("đã ghi" if r.returncode == 0 else r.stderr[-500:], DST, rclone("lsf", DST).stdout.split())
+''')
+c.md("## Ô 11. Xem 6 cảnh: người lái (xanh), mô hình λ = 1 (đỏ), vận tốc không đổi (xám)")
+c.code(r'''
+import matplotlib.pyplot as plt
+fig, axs = plt.subplots(1, 6, figsize=(18, 4.2))
+for ax, i in zip(axs, np.linspace(0, len(TOK) - 1, 6).astype(int)):
+    for k, mau in (("van_toc_khong_doi", "#9aa3ad"), ("nguoi_lai", "#1f8a5b"), ("mo_hinh_lam1", "#c0392b")):
+        ax.plot(-KQ[k][i, :, 1], KQ[k][i, :, 0], "o-", ms=3, color=mau, label=k)
+    ax.set_aspect("equal"); ax.set_title(TOK[i][:8], fontsize=8); ax.grid(alpha=.3)
+axs[0].legend(fontsize=7)
+plt.show()
+''')
+c.save("03_du_doan_navtest.ipynb", gpu=True)
+
+
+# ============================================================================= 04
+d = NB()
+d.md(rf"""
+# 04. Chấm điểm chính thức NAVSIM v1.1 trên navtest (Kaggle, CPU)
+
+Dùng **đúng bộ chấm của navsim** (`navsim.evaluate.pdm_score`: mô phỏng LQR + mô hình xe đạp 40 bước × 0.1 s, PDM Scorer)
+để chấm các quỹ đạo do notebook 03 ghi ở `gdrive:navsim_eval/navtest/<RUN>/du_doan.npz`. Kết quả so được với bảng công bố
+(TransFuser 84.0, WoTE 88.3, Human 94.8).
+
+| Bước | Làm gì | Thời gian |
+|---|---|---|
+| Ô 5 | tạo môi trường **Python 3.9** riêng (navsim cần 3.9, Kaggle là 3.13), cài navsim v1.1 + nuplan-devkit v1.2 | 5–10 phút |
+| Ô 6 | metadata tập test + bản đồ nuPlan từ Drive | ≈ 5 phút |
+| Ô 7 | **chạy thử** trên 3 log: tạo metric cache, chấm thử. Người lái phải ≈ 0.9+, vận tốc không đổi ≈ 0.2 | ≈ 5 phút |
+| Ô 8 | metric cache cho cả navtest (chỉ làm 1 lần, lưu lên Drive để lần sau dùng lại) | 1–3 giờ |
+| Ô 9–10 | chấm mọi phương án, bảng so sánh với kết quả công bố | 15–30 phút |
+
+Metric cache là phần "đề bài" của từng cảnh (quỹ đạo các xe khác, đường đi, mặt đường, quỹ đạo PDM-Closed để tính EP),
+tính một lần rồi dùng lại cho mọi mô hình.
+
+**Chuẩn bị:** Accelerator **None (CPU)**, Internet **On**, secret `RCLONE_CONF`. Chạy notebook 03 trước (có thể chạy song song:
+Ô 1–8 ở đây không cần kết quả của 03).
+""")
+d.md("## Ô 1. Cấu hình")
+d.code(rf'''
+import os, re, io, sys, json, time, glob, shutil, zipfile, tarfile, subprocess
+import numpy as np
+
+REPO = "{REPO}"
+RUNS = ["f0_v1"]                  # các lần train đã chạy notebook 03 (gdrive:navsim_eval/navtest/<RUN>/du_doan.npz)
+NAVSIM_GIT = "{NAVSIM_GIT}"
+NAVSIM_REF, NUPLAN_REF = "v1.1", "nuplan-devkit-v1.2"
+CHAY_THU = True                   # Ô 7: thử trên 3 log trước khi chạy hết
+SRC_RAW = "gdrive:navsim_raw"
+EVAL = "gdrive:navsim_eval/navtest"
+CACHE_DRIVE = f"{{EVAL}}/metric_cache_{{NAVSIM_REF}}.tar"
+RCLONE, CONF = "/tmp/rclone", "/tmp/rclone.conf"
+CODE = "/tmp/code"
+VENV, NAVSIM_DIR, NUPLAN_DIR = "/tmp/nv39", "/tmp/navsim", "/tmp/nuplan-devkit"
+EXP = "/tmp/navsim_exp"                       # metric cache ở {{EXP}}/metric_cache (đường dẫn tuyệt đối ghi trong metadata)
+CACHE = f"{{EXP}}/metric_cache"
+DATA_ROOT = "/tmp/openscene"
+LOGS_DIR = f"{{DATA_ROOT}}/navsim_logs/test"
+MAPS_ROOT = "/tmp/maps/nuplan-maps-v1.0"
+N_WORKER = os.cpu_count() or 4
+os.makedirs(EXP, exist_ok=True)
+print("CPU:", N_WORKER, "| chấm:", RUNS)
+''')
+d.md("## Ô 2. Cài rclone")
+d.code(RCLONE_CELL)
+d.md(CONF_MD)
+d.code(CONF_CELL)
+d.md("## Ô 4. Lấy code từ GitHub")
+d.code(REPO_CELL + r'''
+from prep import meta
+
+def chay(cmd, env=None, cwd=None):
+    """Chạy lệnh, in đầu ra theo thời gian thực; lỗi thì dừng."""
+    print("$", " ".join(map(str, cmd))[:300], flush=True)
+    p = subprocess.Popen(cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    duoi = []
+    for line in p.stdout:
+        duoi = (duoi + [line])[-60:]
+        if not line.startswith(("Downloading", "  Downloading", " ", "Resolved", "Prepared", "Installed", "Audited")):
+            print(line, end="", flush=True)
+    if p.wait() != 0:
+        print("".join(duoi))
+        raise RuntimeError(f"lệnh lỗi (mã {p.returncode})")
+''' + TRICH_META_FN)
+d.md("""## Ô 5. Môi trường Python 3.9 cho navsim
+navsim v1.1 và nuplan-devkit cần Python 3.9 và các gói bản cũ (numpy 1.23, SQLAlchemy 1.4…). Dùng `uv` tải Python 3.9 riêng
+vào `/tmp/nv39`, không đụng tới Python của Kaggle. Bỏ các gói chỉ dùng để train/hiển thị (lightning, tensorboard, notebook…);
+torch cài bản CPU. Mã nguồn navsim và nuplan-devkit lấy đúng tag, đưa vào `PYTHONPATH`.""")
+d.code(r'''
+t = time.time()
+chay([sys.executable, "-m", "pip", "install", "-q", "uv"])
+UV = shutil.which("uv") or os.path.join(os.path.dirname(sys.executable), "uv")
+for url, ref, thu_muc in ((f"{NAVSIM_GIT}.git", NAVSIM_REF, NAVSIM_DIR),
+                          ("https://github.com/motional/nuplan-devkit.git", NUPLAN_REF, NUPLAN_DIR)):
+    if not os.path.exists(thu_muc):
+        chay(["git", "clone", "-q", "--depth", "1", "--branch", ref, url, thu_muc])
+chay([UV, "python", "install", "3.9"])
+if not os.path.exists(f"{VENV}/bin/python"):
+    chay([UV, "venv", "-q", "-p", "3.9", VENV])
+PY = f"{VENV}/bin/python"
+BO = {"nuplan-devkit", "torch", "torchvision", "pytorch-lightning", "tensorboard", "protobuf", "notebook", "timm",
+      "positional-encodings", "guppy3", "selenium"}
+req = []
+for l in open(f"{NAVSIM_DIR}/requirements.txt").read().splitlines():
+    l = l.split("#")[0].strip()
+    ten = re.split(r"[=<>@ ;\[]", l)[0].lower() if l else ""
+    if not l or ten in BO:
+        continue
+    req.append("opencv-python-headless==4.9.0.80" if ten == "opencv-python" else l)
+req += ["torch==2.0.1+cpu", "pyyaml"]
+open("/tmp/nv_req.txt", "w").write("\n".join(req) + "\n")
+chay([UV, "pip", "install", "-q", "-p", PY, "-r", "/tmp/nv_req.txt", "--extra-index-url", "https://download.pytorch.org/whl/cpu",
+      "--index-strategy", "unsafe-best-match"])
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "VIRTUAL_ENV", "CONDA"))}
+ENV.update(PYTHONPATH=f"{NUPLAN_DIR}:{NAVSIM_DIR}", NUPLAN_MAPS_ROOT=MAPS_ROOT, NUPLAN_MAP_VERSION="nuplan-maps-v1.0",
+           OPENSCENE_DATA_ROOT=DATA_ROOT, NAVSIM_EXP_ROOT=EXP, NAVSIM_DEVKIT_ROOT=NAVSIM_DIR, OMP_NUM_THREADS="1")
+chay([PY, "-c", "import sys, numpy, shapely, geopandas; "
+      "from navsim.evaluate.pdm_score import pdm_score; "
+      "from navsim.planning.metric_caching.metric_cache_processor import MetricCacheProcessor; "
+      "from navsim.planning.scenario_builder.navsim_scenario import NavSimScenario; "
+      "print('navsim OK | python', sys.version.split()[0], '| numpy', numpy.__version__, '| shapely', shapely.__version__)"], env=ENV)
+print(f"môi trường xong trong {(time.time() - t) / 60:.1f} phút")
+''')
+d.md("""## Ô 6. Metadata tập test + bản đồ nuPlan
+Metadata của các log navtest vào `navsim_logs/test/` (đúng cấu trúc navsim). Bản đồ: giải nén `nuplan-maps-v1.1.zip` (≈ 1 GB).""")
+d.code(r'''
+NAVTEST_YAML = f"{NAVSIM_DIR}/navsim/planning/script/config/common/train_test_split/scene_filter/navtest.yaml"
+sf = meta.parse_scene_filter(open(NAVTEST_YAML).read())
+print(f"navtest: {len(sf['tokens'])} token, {len(sf['log_names'])} log")
+trich_metadata(f"{SRC_RAW}/logs/openscene_metadata_test.tgz", set(sf["log_names"]), LOGS_DIR)
+if not os.path.exists(f"{MAPS_ROOT}/nuplan-maps-v1.0.json"):
+    t = time.time()
+    assert rclone("copyto", f"{SRC_RAW}/maps/nuplan-maps-v1.1.zip", "/tmp/maps.zip").returncode == 0
+    with zipfile.ZipFile("/tmp/maps.zip") as z:
+        z.extractall("/tmp/maps")
+    os.remove("/tmp/maps.zip")
+    print(f"bản đồ: {time.time() - t:.0f} s")
+print("bản đồ:", sorted(os.listdir(MAPS_ROOT)))
+''')
+d.md("""## Ô 7. Chạy thử trên 3 log
+Tạo metric cache cho 3 log rồi chấm 2 phương án mốc (nếu đã có `du_doan.npz` của notebook 03).
+**Người lái phải ra PDMS ≈ 0.9 trở lên, vận tốc không đổi thấp (≈ 0.2).** Nếu người lái thấp → toạ độ quỹ đạo sai, dừng lại kiểm tra.
+Nếu Drive đã có metric cache đầy đủ (Ô 8 đã chạy lần trước) thì bỏ qua ô này.""")
+d.code(r'''
+SCRIPT = f"{CODE}/navsim_eval"
+CO_CACHE_DRIVE = co_tren_drive(CACHE_DRIVE)
+print("metric cache trên Drive:", "CÓ" if CO_CACHE_DRIVE else "chưa có")
+if CHAY_THU and not CO_CACHE_DRIVE:
+    chay([f"{VENV}/bin/python", f"{SCRIPT}/metric_cache.py", "--logs", LOGS_DIR, "--filter", NAVTEST_YAML,
+          "--cache", CACHE, "--workers", str(N_WORKER), "--max-logs", "3"], env=ENV)
+    r0 = RUNS[0]
+    if rclone("copyto", f"{EVAL}/{r0}/du_doan.npz", f"/tmp/pred_{r0}.npz").returncode == 0:
+        chay([f"{VENV}/bin/python", f"{SCRIPT}/score.py", "--cache", CACHE, "--pred", f"/tmp/pred_{r0}.npz",
+              "--out", "/tmp/ket_qua_thu", "--workers", str(N_WORKER)], env=ENV)
+    else:
+        print("chưa có du_doan.npz của", r0, "→ chạy notebook 03 trước; vẫn có thể chạy tiếp Ô 8")
+''')
+d.md("""## Ô 8. Metric cache cho toàn bộ navtest
+Có sẵn trên Drive thì tải về; chưa có thì tạo (1–3 giờ trên 4 CPU) rồi đẩy lên Drive để lần sau dùng lại.
+Mong đợi: số cảnh xong ≈ 12 146, số lỗi ≈ 0.""")
+d.code(r'''
+t = time.time()
+if CO_CACHE_DRIVE:
+    assert rclone("copyto", CACHE_DRIVE, "/tmp/mc.tar").returncode == 0
+    chay(["tar", "-xf", "/tmp/mc.tar", "-C", EXP])
+    os.remove("/tmp/mc.tar")
+else:
+    chay([f"{VENV}/bin/python", f"{SCRIPT}/metric_cache.py", "--logs", LOGS_DIR, "--filter", NAVTEST_YAML,
+          "--cache", CACHE, "--workers", str(N_WORKER)], env=ENV)
+    chay(["tar", "-cf", "/tmp/mc.tar", "-C", EXP, "metric_cache"])
+    print(f"tar {os.path.getsize('/tmp/mc.tar') / 1e9:.2f} GB → Drive")
+    r = rclone("copyto", "/tmp/mc.tar", CACHE_DRIVE)
+    print("đã lưu metric cache lên Drive" if r.returncode == 0 else r.stderr[-500:])
+    os.remove("/tmp/mc.tar")
+n = len(glob.glob(f"{CACHE}/*/*/*/metric_cache.pkl"))
+print(f"metric cache: {n} cảnh, {(time.time() - t) / 60:.1f} phút")
+''')
+d.md("""## Ô 9. Chấm điểm
+Mỗi `RUN`: tải `du_doan.npz`, chấm mọi phương án trong file, ghi CSV (đúng định dạng navsim, dòng cuối `average`) và `tong_hop.json`
+lên `gdrive:navsim_eval/navtest/<RUN>/ket_qua/`.""")
+d.code(r'''
+TONG = {}
+for run in RUNS:
+    t = time.time()
+    assert rclone("copyto", f"{EVAL}/{run}/du_doan.npz", f"/tmp/pred_{run}.npz").returncode == 0, f"chưa có du_doan.npz của {run}"
+    out = f"/tmp/ket_qua/{run}"
+    chay([f"{VENV}/bin/python", f"{SCRIPT}/score.py", "--cache", CACHE, "--pred", f"/tmp/pred_{run}.npz", "--out", out,
+          "--workers", str(N_WORKER)], env=ENV)
+    TONG[run] = json.load(open(f"{out}/tong_hop.json"))
+    rclone("copy", out, f"{EVAL}/{run}/ket_qua")
+    print(f"{run}: {(time.time() - t) / 60:.1f} phút, đã lưu lên Drive")
+''')
+d.md("""## Ô 10. So sánh với kết quả công bố (navtest, NAVSIM v1)
+Số công bố lấy từ bài báo NAVSIM (Constant Velocity, Ego Status MLP, TransFuser, Human) và WoTE.""")
+d.code(r'''
+CONG_BO = {"Constant Velocity": (68.0, 57.8, 50.0, 100, 19.4, 20.6), "Ego Status MLP": (93.0, 77.3, 83.6, 100, 62.8, 65.6),
+           "TransFuser": (97.7, 92.8, 92.8, 100, 79.2, 84.0), "WoTE": (98.5, 96.8, 94.9, 99.9, 81.9, 88.3),
+           "Human": (100, 100, 100, 99.9, 87.5, 94.8)}
+COT = ["NC", "DAC", "TTC", "C", "EP", "PDMS"]
+print(f"{'':34s}" + "".join(f"{c:>7s}" for c in COT) + "   số cảnh  lỗi")
+for ten, v in CONG_BO.items():
+    print(f"{'[công bố] ' + ten:34s}" + "".join(f"{x:7.1f}" for x in v))
+for run, tong in TONG.items():
+    for pa, s in tong.items():
+        print(f"{run + ' / ' + pa:34s}" + "".join(f"{100 * s[c]:7.1f}" for c in COT) + f"   {s['so_canh']:7d} {s['so_loi']:4d}")
+''')
+d.save("04_cham_diem_navsim.ipynb", gpu=False)
