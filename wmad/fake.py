@@ -25,8 +25,8 @@ def make_fake_root(root, n=512, cams=("CAM_F0", "CAM_L0", "CAM_R0"), D=384, seed
     ego[np.arange(n), 4 + np.where(curv > 0.01, 0, np.where(curv < -0.01, 2, 1))] = 1
     # khung: mỗi cảnh 3 hàng riêng (t, t − 0.5, t + 2)
     M = 3 * n
-    W = rng.normal(0, 1, (24, D)).astype(np.float32) / 5
-    code = np.c_[gt[:, :, :2].reshape(n, -1) / 20, curv[:, None] * 10, v[:, None] / 10][:, :24]
+    code = np.c_[gt[:, :, :2].reshape(n, -1) / 20, curv[:, None] * 10, v[:, None] / 10]    # [n, 18]
+    W = rng.normal(0, 1, (code.shape[1], D)).astype(np.float32) / 5
     base = code @ W                                                       # [n, D]
     for c in cams:
         fr = np.lib.format.open_memmap(os.path.join(root, f"frames_{c}.npy"), "w+", np.float16, (M, 64, D))
