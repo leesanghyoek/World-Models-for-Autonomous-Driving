@@ -73,7 +73,11 @@ if os.path.exists(CODE):
     subprocess.run(["git", "-C", CODE, "pull", "--ff-only"], check=False)
 else:
     subprocess.run(["git", "clone", "--depth", "1", REPO, CODE], check=True)
-sys.path.insert(0, CODE)
+if CODE not in sys.path:
+    sys.path.insert(0, CODE)
+# chạy lại ô này sau khi code trên GitHub đổi: bỏ bản cũ đã nạp trong bộ nhớ để import lấy bản mới
+for _m in [m for m in sys.modules if m.split(".")[0] in ("wmad", "prep", "smoke_model")]:
+    del sys.modules[_m]
 print(subprocess.run(["git", "-C", CODE, "log", "-1", "--format=%h %s (%cd)"], text=True, capture_output=True).stdout)
 '''
 
