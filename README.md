@@ -31,6 +31,7 @@ Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
 | 2 | `notebooks/02_train.ipynb` | GPU T4 | `My Drive/navsim_ckpt/<RUN>/{last,best}.pt` |
 | 3 | `notebooks/03_du_doan_navtest.ipynb` | GPU T4 | `My Drive/navsim_eval/navtest/<RUN>/du_doan.npz` (quỹ đạo `[8, 3]` cho ≈ 12 146 cảnh navtest) |
 | 4 | `notebooks/04_cham_diem_navsim.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/ket_qua/*.csv`: PDMS **chính thức** của navsim v1.1 |
+| 5 | `notebooks/05_video_minh_hoa.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/video/*.mp4`: clip từng cảnh (ảnh camera thật + bản đồ từ trên xuống) |
 
 Các notebook đều cần secret `RCLONE_CONF`, tức file cấu hình rclone đã dùng để tải dữ liệu lên Drive. Notebook tự `git clone` repo này.
 
@@ -70,10 +71,10 @@ python3 notebooks/make_notebooks.py   # sinh lại 2 notebook
 
 ```
 wmad/   config.py  model.py (②③④⑤⑦⑥⑧)  losses.py  data.py  train.py  viz.py  fake.py
-prep/   meta.py (pickle an toàn, cảnh 14 khung)  labels.py (nhãn PDM xấp xỉ, BEV, k-means)
+prep/   meta.py (pickle an toàn, cảnh 14 khung)  labels.py (nhãn PDM xấp xỉ, BEV, k-means)  scene_viz.py (vẽ cảnh, video)
         drivable.py (bản đồ nuPlan)  build.py (ghép cảnh, bảng khung)
 wmad/predict.py  chạy mô hình trên cảnh không nhãn (navtest), mốc vận tốc không đổi
 navsim_eval/  metric_cache.py  score.py   (chạy trong môi trường navsim, Python 3.9)
 tests/  test_prep.py  smoke_model.py
-notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim
+notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa
 ```
