@@ -578,6 +578,7 @@ FEAT_VER = "{FEAT_VER}"
 RUN = "f0_v1"                     # lần train cần đánh giá (gdrive:navsim_ckpt/<RUN>)
 CKPT = "best.pt"
 LAMS = [0.0, 1.0, 2.0]
+KIEM_TRA_ANH = True               # thêm 2 phương án kiểm tra: ảnh của cảnh khác / ảnh bằng 0 (λ = 1) → mô hình có thật sự nhìn ảnh?
 NAVSIM_REF = "v1.1"
 NAVTEST_YAML = (f"https://raw.githubusercontent.com/autonomousvision/navsim/{{NAVSIM_REF}}/navsim/planning/script/config/"
                 "common/train_test_split/scene_filter/navtest.yaml")
@@ -682,6 +683,19 @@ for l in LAMS:
     a = CV.copy()
     a[co] = P[f"lam{l:g}"][j]
     KQ[f"mo_hinh_lam{l:g}"] = a
+if KIEM_TRA_ANH:
+    # Giữ nguyên trạng thái xe (vận tốc, gia tốc, lệnh, quá khứ), chỉ thay ảnh:
+    #  - anh_canh_khac: ảnh của một cảnh navtest khác chọn ngẫu nhiên (ảnh thật, nhưng sai bối cảnh)
+    #  - anh_bang_0: không có ảnh
+    # Mô hình nhìn ảnh thật sự thì PDMS phải tụt rõ so với mo_hinh_lam1.
+    ego_sel = np.stack([r["ego"] for r in SEL])
+    hv = np.random.default_rng(0).permutation(len(SEL))
+    thu = {"kiem_tra_anh_canh_khac": (np.load(FR, mmap_mode="r"), RT[hv], RTM[hv]),
+           "kiem_tra_anh_bang_0": (np.zeros((1, 64, 384), np.float16), np.zeros(len(SEL), int), np.zeros(len(SEL), int))}
+    for ten, (fr, rt, rtm) in thu.items():
+        p = predict(model, fr, rt, rtm, ego_sel, (1.0,), dev=dev, log_every=0)["lam1"]
+        a = CV.copy(); a[co] = p[j]; KQ[ten] = a
+        print(f"{ten}: khác lựa chọn có ảnh đúng ở {(np.abs(a - KQ['mo_hinh_lam1']).max((1, 2)) > 1e-3).mean():.1%} cảnh")
 print(f"{(~co).sum()} cảnh không có đặc trưng → dùng vận tốc không đổi")
 for k, v in KQ.items():
     if k != "token":
@@ -775,7 +789,7 @@ def chay(cmd, env=None, cwd=None):
     duoi = []
     for line in p.stdout:
         duoi = (duoi + [line])[-60:]
-        if not line.startswith(("Downloading", "  Downloading", " ", "Resolved", "Prepared", "Installed", "Audited")):
+        if not line.startswith(("Downloading", "  Downloading", "Resolved", "Prepared", "Installed", "Audited")):
             print(line, end="", flush=True)
     if p.wait() != 0:
         print("".join(duoi))
@@ -903,5 +917,37 @@ for ten, v in CONG_BO.items():
 for run, tong in TONG.items():
     for pa, s in tong.items():
         print(f"{run + ' / ' + pa:34s}" + "".join(f"{100 * s[c]:7.1f}" for c in COT) + f"   {s['so_canh']:7d} {s['so_loi']:4d}")
+''')
+d.md("""## Ô 11. Mô hình có thật sự tốt? Kiểm tra theo 2 cách
+**a. Có nhìn ảnh không.** `kiem_tra_anh_canh_khac` (ảnh của cảnh khác) và `kiem_tra_anh_bang_0` (không ảnh) giữ nguyên trạng thái xe,
+chỉ thay ảnh. Nếu PDMS gần bằng `mo_hinh_lam1` thì mô hình chủ yếu đoán từ vận tốc/lệnh, không dùng camera.
+**b. Theo từng tình huống.** Điểm trung bình cao có thể che một loại cảnh rất kém (vd. phải phanh khi xe trước dừng).""")
+d.code(r'''
+import csv
+COT_CSV = ["no_at_fault_collisions", "drivable_area_compliance", "time_to_collision_within_bound", "ego_progress", "score"]
+def doc_csv(path, tok):
+    r = {row["token"]: [float(row[c]) for c in COT_CSV] for row in csv.DictReader(open(path)) if row["token"] != "average"}
+    return np.array([r[t] for t in tok])
+for run in RUNS:
+    pr = np.load(f"/tmp/pred_{run}.npz", allow_pickle=False)
+    tok = pr["token"].tolist()
+    PA = {m[:-4]: doc_csv(m, tok) for m in sorted(glob.glob(f"/tmp/ket_qua/{run}/*.csv"))}
+    PA = {os.path.basename(k): v for k, v in PA.items()}
+    goc = PA["mo_hinh_lam1"][:, 4]
+    print(f"== {run}  a. có nhìn ảnh không")
+    for k in ("mo_hinh_lam1", "kiem_tra_anh_canh_khac", "kiem_tra_anh_bang_0", "van_toc_khong_doi"):
+        if k in PA:
+            print(f"   {k:24s} PDMS {PA[k][:, 4].mean() * 100:5.1f}   ({(PA[k][:, 4].mean() - goc.mean()) * 100:+5.1f} so với ảnh đúng)")
+    gt = pr["nguoi_lai"]; v = pr["van_toc_khong_doi"][:, 0, 0] / 0.5; x, y = gt[:, -1, 0], gt[:, -1, 1]
+    NHOM = {"đang chạy rồi dừng (v > 3 m/s, đi < 8 m)": (v > 3) & (x < 8), "xuất phát (v < 0.5, đi > 4 m)": (v < .5) & (x > 4),
+            "chậm (0.5–5 m/s)": (v >= .5) & (v < 5), "vừa (5–10 m/s)": (v >= 5) & (v < 10), "nhanh (> 10 m/s)": v >= 10,
+            "đi thẳng (|y| < 1 m)": np.abs(y) < 1, "rẽ nhẹ (1–5 m)": (np.abs(y) >= 1) & (np.abs(y) < 5),
+            "rẽ trái gắt (y > 5 m)": y > 5, "rẽ phải gắt (y < −5 m)": y < -5, "TẤT CẢ": np.ones(len(tok), bool)}
+    print(f"== {run}  b. theo tình huống (PDMS ×100; NC, DAC, TTC của λ = 1)")
+    print(f"   {'tình huống':40s} {'cảnh':>6s} {'người':>6s} {'λ0':>5s} {'λ1':>5s}    NC   DAC   TTC")
+    for ten, m in NHOM.items():
+        A1 = PA["mo_hinh_lam1"][m]
+        print(f"   {ten:40s} {m.sum():6d} {PA['nguoi_lai'][m, 4].mean() * 100:6.1f} {PA['mo_hinh_lam0'][m, 4].mean() * 100:5.1f} "
+              f"{A1[:, 4].mean() * 100:5.1f}  {A1[:, 0].mean() * 100:5.1f} {A1[:, 1].mean() * 100:5.1f} {A1[:, 2].mean() * 100:5.1f}")
 ''')
 d.save("04_cham_diem_navsim.ipynb", gpu=False)
