@@ -1265,7 +1265,19 @@ WORK = "/tmp/v2"
 N_WORKER = os.cpu_count() or 4
 for p in (WORK, EXP, DATA_ROOT):
     os.makedirs(p, exist_ok=True)
-print("CPU:", N_WORKER, "| split:", SPLIT, "| mô hình:", RUN, CKPT, "| ghi vào:", DST)
+
+# kiểm tra secret ngay từ đầu (chỉ xem có hay không, không in giá trị)
+from kaggle_secrets import UserSecretsClient
+_thieu = []
+for _ten in ("RCLONE_CONF", "HF_TOKEN"):
+    try:
+        if not UserSecretsClient().get_secret(_ten):
+            _thieu.append(_ten)
+    except Exception:
+        _thieu.append(_ten)
+if _thieu:
+    raise RuntimeError(f"chưa gắn secret {{_thieu}} vào notebook này: Add-ons → Secrets → bật (hoặc tạo) rồi chạy lại Ô 1")
+print("CPU:", N_WORKER, "| split:", SPLIT, "| mô hình:", RUN, CKPT, "| ghi vào:", DST, "| secret: đủ")
 ''')
 e.md("## Ô 2. Cài rclone")
 e.code(RCLONE_CELL)
