@@ -180,3 +180,38 @@ def save_index(out, records, row_t, row_tm, row_fut, frame_keys, extra_meta):
 def make_vocab(records, k=256):
     gt = np.stack([r["gt"] for r in records if not is_val(r["log"])])
     return kmeans_vocab(gt, k)
+
+
+# --------------------------------------------------------------------------- ghép ảnh cho mô hình (dự đoán)
+def pool_side(x, n_out):
+    """Giống wmad.data.pool_side nhưng nhận cả lô: [..., 64, D] (lưới 8 × 8) → [..., 32, D] (trung bình cặp hàng)."""
+    x = np.asarray(x)
+    if n_out == 64:
+        return x
+    assert n_out == 32, n_out
+    sh = x.shape[:-2]
+    return x.astype(np.float32).reshape(*sh, 4, 2, 8, x.shape[-1]).mean(-3).reshape(*sh, 32, x.shape[-1])
+
+
+def ghep_anh(frames, cams, tok_per_cam, rows_t, rows_tm, ok=None):
+    """Đầu vào ảnh của mô hình cho một lô cảnh, đúng thứ tự lúc train (wmad.data.SceneData):
+    [t: cam₁ … camₖ][t − 0.5 s: cam₁ … camₖ]; cam khác F0 gộp 64 → 32 token.
+
+    frames: {cam: [M, 64, D]} (mảng hoặc memmap, hàng giống nhau giữa các cam); ok: {cam: [M]} khung có đặc trưng.
+    rows_t, rows_tm [b]: số hàng (< 0 = thiếu → token 0, như lúc train).
+    → [b, n_img, D] float16.
+    """
+    rows_t, rows_tm = np.asarray(rows_t), np.asarray(rows_tm)
+    D = np.asarray(frames[cams[0]][:1]).shape[-1]
+    parts = []
+    for rows in (rows_t, rows_tm):
+        for c in cams:
+            n = tok_per_cam[c]
+            co = rows >= 0
+            if ok is not None and c in ok:
+                co &= np.asarray(ok[c])[np.maximum(rows, 0)].astype(bool)
+            x = np.zeros((len(rows), n, D), np.float16)
+            if co.any():
+                x[co] = pool_side(np.asarray(frames[c][rows[co]]), n).astype(np.float16)
+            parts.append(x)
+    return np.concatenate(parts, 1)

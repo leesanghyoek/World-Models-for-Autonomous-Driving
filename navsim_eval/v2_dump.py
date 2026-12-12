@@ -6,6 +6,7 @@ Dùng đúng SceneLoader của navsim (cùng cách navsim chọn cảnh khi ch�
 Với mỗi cảnh ghi:
   ego [20]   = vx, vy, ax, ay, lệnh lái one-hot 4, 4 vị trí quá khứ (x, y, θ) trong hệ xe lúc t  (giống prep/meta.scene_record)
   anh_t, anh_tm = đường dẫn tương đối ảnh CAM_F0 lúc t và t − 0.5 s (<log>/CAM_F0/<mã>.jpg)
+  anh_t_<CAM>, anh_tm_<CAM> = như trên cho từng cam trong CAMS (F0, L0, R0), dùng cho mô hình 3 cam
   nguoi_lai [8, 3] = quỹ đạo người lái 4 s (NaN nếu cảnh không có đủ tương lai, thường là cảnh tổng hợp)
 
 Chạy trong môi trường Python 3.9 có navsim v2.2 (notebook 06):
@@ -22,6 +23,7 @@ import numpy as np
 import yaml
 
 CAM = "CAM_F0"
+CAMS = ("CAM_F0", "CAM_L0", "CAM_R0")
 NUM_HIST = 4
 
 
@@ -35,8 +37,8 @@ def ego_vector(agent_input):
                            cmd, poses.reshape(-1)]).astype(np.float32)
 
 
-def cam_path(cam_dict):
-    for k in (CAM, CAM.lower()):
+def cam_path(cam_dict, cam=CAM):
+    for k in (cam, cam.lower()):
         if k in cam_dict and cam_dict[k].get("data_path"):
             return str(cam_dict[k]["data_path"])
     return ""
@@ -69,13 +71,17 @@ def main():
     print(f"giai đoạn 1: {len(s1)} cảnh thật | giai đoạn 2: {len(s2)} cảnh tổng hợp | nạp {time.time() - t0:.0f} s", flush=True)
 
     rec = {k: [] for k in ("token", "stage", "log", "ego", "anh_t", "anh_tm", "nguoi_lai")}
+    rec.update({f"anh_{w}_{c}": [] for c in CAMS for w in ("t", "tm")})
     loi = 0
 
-    def them(token, stage, log, ai, p_t, p_tm, human):
+    def them(token, stage, log, ai, cams_t, cams_tm, human):
         rec["token"].append(token); rec["stage"].append(stage); rec["log"].append(log)
         rec["ego"].append(ego_vector(ai))
-        rec["anh_t"].append(p_t)          # đường dẫn tương đối: <log>/CAM_F0/<mã>.jpg
-        rec["anh_tm"].append(p_tm)
+        rec["anh_t"].append(cam_path(cams_t))          # đường dẫn tương đối: <log>/CAM_F0/<mã>.jpg
+        rec["anh_tm"].append(cam_path(cams_tm) if cams_tm is not None else "")
+        for c in CAMS:
+            rec[f"anh_t_{c}"].append(cam_path(cams_t, c))
+            rec[f"anh_tm_{c}"].append(cam_path(cams_tm, c) if cams_tm is not None else "")
         rec["nguoi_lai"].append(human)
 
     nan8 = np.full((8, 3), np.nan, np.float32)
@@ -92,7 +98,7 @@ def main():
             print("  người lái lỗi", tok, repr(e)[:120])
             human = nan8
         cur = sf.num_history_frames - 1
-        them(tok, 1, fl[cur]["log_name"], ai, cam_path(fl[cur]["cams"]), cam_path(fl[cur - 1]["cams"]), human)
+        them(tok, 1, fl[cur]["log_name"], ai, fl[cur]["cams"], fl[cur - 1]["cams"], human)
 
     for tok in s2:
         path = loader.synthetic_scenes[tok][0]
@@ -108,8 +114,7 @@ def main():
                                    driving_command=np.asarray(f["ego_status"]["driving_command"]))
                          for i, f in enumerate(fr[:nh])], [], [])
         # cảnh tổng hợp chỉ có 4 khung lịch sử (num_future_frames = 0) → không có quỹ đạo người lái
-        them(tok, 2, md["log_name"], ai, cam_path(fr[nh - 1]["camera_dict"]),
-             cam_path(fr[nh - 2]["camera_dict"]) if nh >= 2 else "", nan8)
+        them(tok, 2, md["log_name"], ai, fr[nh - 1]["camera_dict"], fr[nh - 2]["camera_dict"] if nh >= 2 else None, nan8)
 
     out = {k: np.asarray(v) for k, v in rec.items()}
     out["ego"] = out["ego"].astype(np.float32)
@@ -117,10 +122,12 @@ def main():
     np.savez(a.out, **out)
     # ảnh cảnh tổng hợp nằm trong --sensors; ảnh cảnh thật (sensor_blobs/test) không tải, đặc trưng có sẵn trên Drive
     s2m = out["stage"] == 2
-    thieu_t = int(sum(not p or not os.path.exists(os.path.join(a.sensors, p)) for p in out["anh_t"][s2m]))
-    thieu_tm = int(sum(not p or not os.path.exists(os.path.join(a.sensors, p)) for p in out["anh_tm"][s2m]))
+    thieu_t = int(sum(not p or not os.path.exists(os.path.join(a.sensors, p))
+                      for c in CAMS for p in out[f"anh_t_{c}"][s2m]))
+    thieu_tm = int(sum(not p or not os.path.exists(os.path.join(a.sensors, p))
+                       for c in CAMS for p in out[f"anh_tm_{c}"][s2m]))
     co_nguoi = np.isfinite(out["nguoi_lai"]).all((1, 2))
-    print(f"ghi {a.out}: {len(out['token'])} cảnh | ảnh tổng hợp thiếu: t {thieu_t}, t − 0.5 {thieu_tm} | "
+    print(f"ghi {a.out}: {len(out['token'])} cảnh | ảnh tổng hợp thiếu ({', '.join(CAMS)}): t {thieu_t}, t − 0.5 {thieu_tm} | "
           f"có quỹ đạo người lái: giai đoạn 1 {int(co_nguoi[out['stage'] == 1].sum())}, "
           f"giai đoạn 2 {int(co_nguoi[out['stage'] == 2].sum())} | lỗi {loi} | {time.time() - t0:.0f} s")
 

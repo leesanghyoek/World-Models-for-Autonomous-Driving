@@ -67,6 +67,18 @@ def main(tmp=None):
     b3 = {k: v.unsqueeze(0).to(dev) for k, v in ds3[0].items()}
     check(tuple(b3["img"].shape) == (1, 256, 384), "3 cam × 2 thời điểm = 256 token như sổ tay")
     m3(b3)
+    # predict() (notebook 03, 06) phải ghép ảnh đúng như lúc train
+    import numpy as np
+    from prep.build import ghep_anh
+    from wmad.predict import predict
+    j = int(ds3.sel[0])
+    fr = {c: ds3.frames[c] for c in cfg3.cams}
+    img = ghep_anh(fr, cfg3.cams, cfg3.tok_per_cam, ds3.row_t[j:j + 1], ds3.row_tm[j:j + 1], ds3.ok)
+    check(np.array_equal(img[0], ds3[0]["img"].numpy()), "predict ghép ảnh 3 cam giống hệt lúc train")
+    m3.eval()
+    P = predict(m3, fr, ds3.row_t[ds3.sel[:8]], ds3.row_tm[ds3.sel[:8]], ds3.ego[ds3.sel[:8]], (0.0, 1.0), dev=dev,
+                log_every=0, ok=ds3.ok)
+    check(P["lam1"].shape == (8, 8, 3) and np.isfinite(P["lam1"]).all(), "predict 3 cam → [8, 8, 3]")
     print("Chạy thử thành công.")
 
 

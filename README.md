@@ -50,9 +50,12 @@ tính (`navsim_eval/v2_score.py`). Cảnh tổng hợp không có quỹ đạo n
 **Minh hoạ v1 + v2 (bước 7).** Notebook 07 không chấm lại: đọc kết quả của 04, 05, 06, đọc cảnh tổng hợp bằng
 `prep/v2_viz.py` (không cần navsim), tính độ lệch của từng điểm xuất phát GĐ2 so với người lái thật và tim làn, rồi vẽ hình + video.
 
-**Từ 1 cam lên 3 cam:**
-1. Chạy lại notebook 01 với `CAMS_LUU = ["CAM_F0", "CAM_L0", "CAM_R0"]`. Notebook chỉ gom thêm đặc trưng, cảnh và nhãn giữ nguyên.
-2. Ở notebook 02, đặt `CAMS` như trên và `INIT_FROM = "<run 1 cam>/best.pt"`.
+**3 cam (mặc định từ 2026-12-13):** notebook 01 và 02 mặc định 3 cam (F0, L0, R0), lần train `f3_v1` khởi tạo từ `f0_v1/best.pt`.
+1. Notebook 01: thư mục trên Drive đã có cảnh + nhãn nên chỉ gom thêm `frames_CAM_L0.npy`, `frames_CAM_R0.npy` (≈ 4.5 GB mỗi cam).
+2. Notebook 02: tải ≈ 14 GB về đĩa Kaggle (ô 6 in dung lượng trống trước khi tải), train `f3_v1`.
+3. Notebook 03, 06 đọc danh sách cam từ checkpoint và gom đặc trưng đúng các cam đó (`wmad/predict.py` ghép ảnh bằng
+   `prep/build.ghep_anh`, cùng thứ tự token như lúc train). Notebook 04 (ô 12) so `f3_v1` với `f0_v1` từng cảnh, có khoảng tin cậy.
+Quay về 1 cam: `CAMS = ["CAM_F0"]`, `INIT_FROM = None`, `RUN` khác.
 
 ## Định dạng thư mục dữ liệu (notebook 01 tạo)
 

@@ -132,7 +132,8 @@ Ghép **metadata NAVSIM** + **đặc trưng DINOv3** (đã mã hoá ở notebook
 
 **Chuẩn bị:** Settings → Accelerator **None (CPU)**, Internet **On**. Add-ons → Secrets: bật `RCLONE_CONF`.
 **Chạy:** lần đầu chạy từng ô để xem kết quả; ổn rồi thì *Save Version → Save & Run All (Commit)*.
-**Chuyển sang 3 cam:** đặt `CAMS_LUU = ["CAM_F0", "CAM_L0", "CAM_R0"]` rồi chạy lại. Notebook dùng lại cảnh và nhãn đã có, chỉ gom thêm đặc trưng cam mới.
+**Mặc định 3 cam** (`CAMS_LUU = ["CAM_F0", "CAM_L0", "CAM_R0"]`). Nếu thư mục trên Drive đã có cảnh + nhãn (từ lần chạy 1 cam),
+notebook dùng lại, chỉ gom thêm đặc trưng cam còn thiếu (L0, R0: ≈ 4.5 GB mỗi cam).
 """)
 a.md("## Ô 1. Cấu hình")
 a.code(rf'''
@@ -141,7 +142,7 @@ import numpy as np
 
 REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"          # thư mục đặc trưng do notebook mã hoá tạo
-CAMS_LUU = ["CAM_F0"]            # 3 cam: ["CAM_F0", "CAM_L0", "CAM_R0"]
+CAMS_LUU = ["CAM_F0", "CAM_L0", "CAM_R0"]   # 1 cam: ["CAM_F0"]
 N_CANH = 50000                   # số cảnh lấy (None = tất cả cảnh có đặc trưng). Sổ tay: 50k là mức chính
 # Khung t − 0.5 s nằm trong gói navtrain_history. Nếu nhóm này chưa mã hoá xong:
 #   "bo"     = bỏ cảnh thiếu khung t − 0.5 s (đúng thiết kế, cần history)
@@ -365,7 +366,8 @@ b.md(rf"""
 # 02. Train mô hình World Model (Kaggle, GPU T4)
 
 Mô hình đủ các khối của cấu hình B (② ③ ④ ⑤ ⑦ ⑥ ⑧ + khối chọn), đặc trưng ảnh ① đọc từ notebook 01.
-Mặc định **1 cam (F0)**: 64 token × 2 thời điểm = 128 token ảnh, z_t `[B, 129, 384]`.
+Mặc định **3 cam (F0, L0, R0)**: (64 + 32 + 32) token × 2 thời điểm = 256 token ảnh, z_t `[B, 257, 384]` như sổ tay.
+Khởi tạo từ mô hình 1 cam `f0_v1` (`INIT_FROM`): các khối giữ nguyên, chỉ phần nhúng camera / vị trí mở rộng thêm.
 
 | Loss | Khối | Trọng số |
 |---|---|---|
@@ -382,20 +384,20 @@ Checkpoint được đẩy lên `My Drive/navsim_ckpt/<RUN>/` sau mỗi epoch. H
 **Đọc kết quả:** PDMS ở đây là **PDMS xấp xỉ** của quỹ đạo vocab được chọn (tra từ nhãn), không phải điểm NAVSIM chính thức.
 Dùng để so các lần chạy và chọn λ. Mốc quan trọng: phải cao hơn rõ khi bỏ camera (xem Ô 10).
 
-**Chuyển sang 3 cam:** chạy lại notebook 01 với 3 cam, rồi ở đây đặt `CAMS = ["CAM_F0", "CAM_L0", "CAM_R0"]`, `RUN` mới,
-`INIT_FROM = "<RUN 1 cam>/best.pt"` để khởi tạo từ mô hình 1 cam.
+**Trước khi chạy:** notebook 01 đã chạy với 3 cam (có `frames_CAM_L0.npy`, `frames_CAM_R0.npy` trên Drive).
+Quay về 1 cam: `CAMS = ["CAM_F0"]`, `INIT_FROM = None`, `RUN` khác.
 """)
 b.md("## Ô 1. Cấu hình")
 b.code(rf'''
-import os, re, sys, json, time, zipfile, subprocess
+import os, re, sys, json, time, shutil, zipfile, subprocess
 import numpy as np
 
 REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"
 DATA = f"gdrive:navsim_scene/{{FEAT_VER}}/navtrain_50000"   # thư mục notebook 01 đã tạo (thêm đuôi _chi_t nếu 01 dùng THIEU_TM05 = "dung_t")
-CAMS = ["CAM_F0"]                 # 3 cam: ["CAM_F0", "CAM_L0", "CAM_R0"]
-RUN = "f0_v1"                     # tên lần chạy; checkpoint ở gdrive:navsim_ckpt/<RUN>
-INIT_FROM = None                  # vd. "f0_v1/best.pt" khi train 3 cam từ mô hình 1 cam
+CAMS = ["CAM_F0", "CAM_L0", "CAM_R0"]   # 1 cam: ["CAM_F0"]
+RUN = "f3_v1"                     # tên lần chạy; checkpoint ở gdrive:navsim_ckpt/<RUN>
+INIT_FROM = "f0_v1/best.pt"       # khởi tạo từ mô hình 1 cam (None = train từ đầu)
 EPOCHS, BATCH, LR = 20, 64, 3e-4
 MAX_HOURS = 11.0                  # Kaggle cắt ở 12 giờ
 WORKERS = 4
@@ -433,12 +435,18 @@ if CHAY_THU:
     smoke.main("/tmp/smoke")
 ''')
 b.md("""## Ô 6. Tải dữ liệu từ Drive về đĩa Kaggle
-Chỉ tải file cần cho các cam đang dùng. 50k cảnh, 1 cam ≈ 5 GB.""")
+Chỉ tải file cần cho các cam đang dùng. 50k cảnh: 1 cam ≈ 5 GB, 3 cam ≈ 14 GB. In dung lượng trống trước khi tải.""")
 b.code(r'''
 t = time.time()
 can = ["index.npz", "meta.json", "vocab.npy", "labels.npy", "label_mask.npy", "bev.npy", "bev_mask.npy"]
 can += [f"frames_{c}.npy" for c in CAMS] + [f"frames_ok_{c}.npy" for c in CAMS]
 inc = sum([["--include", f] for f in can], [])
+os.makedirs(LOCAL, exist_ok=True)
+ls = {x["Path"]: x["Size"] for x in json.loads(rclone("lsjson", DATA, "--files-only").stdout or "[]")}
+can_tai = sum(ls.get(f, 0) for f in can if not os.path.exists(f"{LOCAL}/{f}"))
+trong = shutil.disk_usage(LOCAL).free
+print(f"cần tải {can_tai / 1e9:.1f} GB | đĩa còn trống {trong / 1e9:.1f} GB ({LOCAL})")
+assert can_tai < trong - 2e9, "không đủ chỗ trên đĩa Kaggle: giảm số cam hoặc dọn /kaggle/working"
 r = rclone("copy", DATA, LOCAL, *inc, "--transfers", "8", "--multi-thread-streams", "8")
 print(r.stderr[-500:] or "ok", f"| {time.time() - t:.0f} s")
 thieu = [f for f in can if not os.path.exists(f"{LOCAL}/{f}")]
@@ -558,7 +566,7 @@ rồi ghi quỹ đạo ra `gdrive:navsim_eval/navtest/<RUN>/du_doan.npz`. **Note
 | Bước | Làm gì | Ra |
 |---|---|---|
 | Ô 5–6 | đọc `navtest.yaml`, giải nén metadata test, dựng cảnh (dùng lại `prep/` như navtrain) | 20 số trạng thái xe, quỹ đạo người lái |
-| Ô 7–8 | tra đặc trưng DINOv3 F0 của tập test (`navsim_feat/…/test_camera`), gom khung t và t − 0.5 s | `frames_CAM_F0.npy` |
+| Ô 7–8 | tra đặc trưng DINOv3 của tập test (`navsim_feat/…/test_camera`) cho **các cam mô hình dùng** (đọc từ checkpoint), gom khung t và t − 0.5 s | `frames_CAM_xx.npy` |
 | Ô 9 | chạy `best.pt`, chọn quỹ đạo với λ = 0, 1, 2 | quỹ đạo `[8, 3]` mỗi cảnh |
 | Ô 10 | ghi `du_doan.npz` lên Drive | |
 
@@ -575,7 +583,7 @@ import numpy as np
 
 REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"
-RUN = "f0_v1"                     # lần train cần đánh giá (gdrive:navsim_ckpt/<RUN>)
+RUN = "f3_v1"                     # lần train cần đánh giá (gdrive:navsim_ckpt/<RUN>); 1 cam: "f0_v1"
 CKPT = "best.pt"
 LAMS = [0.0, 1.0, 2.0]
 KIEM_TRA_ANH = True               # thêm 2 phương án kiểm tra: ảnh của cảnh khác / ảnh bằng 0 (λ = 1) → mô hình có thật sự nhìn ảnh?
@@ -624,51 +632,60 @@ print("token không dựng được cảnh:", len(thieu_meta))
 r = REC[0]
 print("ví dụ:", r["token"], r["log"], "| v =", np.round(r["ego"][:2], 2).tolist(), "| quỹ đạo thật x:", np.round(r["gt"][:, 0], 1).tolist())
 ''')
-c.md("""## Ô 7. Đặc trưng F0 của tập test
-Notebook mã hoá đã chạy cả 32 gói `test_camera`. Tải các file `CAM_F0.txt` (nhỏ) để biết khung nào ở gói nào.""")
+c.md("""## Ô 7. Checkpoint + đặc trưng tập test
+Đọc từ checkpoint mô hình dùng cam nào (1 cam: F0; 3 cam: F0, L0, R0). Notebook mã hoá đã chạy cả 32 gói `test_camera`
+cho đủ 8 cam: tải các file `CAM_xx.txt` (nhỏ) để biết khung nào ở gói nào.""")
 c.code(r'''
+assert rclone("copyto", f"gdrive:navsim_ckpt/{RUN}/{CKPT}", "/tmp/ckpt.pt").returncode == 0, "không tải được checkpoint"
+CAMS = list(torch.load("/tmp/ckpt.pt", map_location="cpu", weights_only=False)["cfg"]["cams"])
+print(f"{RUN}/{CKPT} dùng cam: {CAMS}")
 done = rclone("lsf", "-R", "--files-only", "--include", "done.json", SRC_FEAT).stdout.split()
 GOI = sorted(p.rsplit("/", 1)[0] for p in done if p.startswith("test_camera/"))
 print(len(GOI), "gói test_camera đã mã hoá")
-rclone("copy", SRC_FEAT, "/tmp/feat_txt", "--include", "test_camera/*/CAM_F0.txt", "--transfers", "16")
-AVAIL = build.read_avail({g: f"/tmp/feat_txt/{g}/CAM_F0.txt" for g in GOI if os.path.exists(f"/tmp/feat_txt/{g}/CAM_F0.txt")})
-print(len(AVAIL), "khung có đặc trưng")
-print(json.dumps(build.diagnose(REC, AVAIL), ensure_ascii=False, indent=1))
+inc = sum([["--include", f"test_camera/*/{c}.txt"] for c in CAMS], [])
+rclone("copy", SRC_FEAT, "/tmp/feat_txt", *inc, "--transfers", "16")
+AVAIL = {c: build.read_avail({g: f"/tmp/feat_txt/{g}/{c}.txt" for g in GOI if os.path.exists(f"/tmp/feat_txt/{g}/{c}.txt")})
+         for c in CAMS}
+print({c: len(v) for c, v in AVAIL.items()}, "khung có đặc trưng")
+print(json.dumps(build.diagnose(REC, AVAIL["CAM_F0"]), ensure_ascii=False, indent=1))
 ''')
 c.md("""## Ô 8. Gom khung t và t − 0.5 s
 Cảnh thiếu khung t − 0.5 s thì dùng tạm khung t. Cảnh thiếu cả khung t thì mô hình không chạy được: dùng quỹ đạo vận tốc không đổi
 (và in ra số cảnh như vậy; mong đợi 0).""")
 c.code(r'''
 t = time.time()
-SEL = build.select_scenes(REC, AVAIL, None, need_tm=False)
-RT, RTM, _, FKEYS, N_THAY = build.frame_table(SEL, AVAIL)
+SEL = build.select_scenes(REC, AVAIL["CAM_F0"], None, need_tm=False)
+RT, RTM, _, FKEYS, N_THAY = build.frame_table(SEL, AVAIL["CAM_F0"])
 M = len(FKEYS["CAM_F0"])
 print(f"{len(SEL)}/{len(REC)} cảnh có khung t | {N_THAY} cảnh dùng tạm khung t cho t − 0.5 s | {M} khung cần gom")
-FR = f"{WORK}/frames_CAM_F0.npy"
-out = np.lib.format.open_memmap(FR, "w+", np.float16, (M, 64, 384))
-ok = np.zeros(M, np.uint8)
-plan = build.plan_fill(FKEYS["CAM_F0"], AVAIL)
-for i, (g, (src, dst)) in enumerate(sorted(plan.items())):
-    r = rclone("copyto", f"{SRC_FEAT}/{g}/CAM_F0.npy", "/tmp/goi.npy")
-    if r.returncode != 0:
-        print("  lỗi tải", g, r.stderr[-300:]); continue
-    build.fill_from_archive(out, ok, "/tmp/goi.npy", src, dst)
-    os.remove("/tmp/goi.npy")
-    print(f"  {i + 1}/{len(plan)} {g}: {len(dst)} khung", flush=True)
-out.flush(); del out
-print(f"{ok.mean():.1%} khung có đặc trưng, {os.path.getsize(FR) / 1e9:.1f} GB, {time.time() - t:.0f} s")
-assert ok[RT].all(), "có cảnh thiếu đặc trưng khung t sau khi gom"
+FR, OK = {}, {}
+for c in CAMS:                                         # hàng giống nhau giữa các cam: hàng k = cùng một thời điểm
+    path = f"{WORK}/frames_{c}.npy"
+    out = np.lib.format.open_memmap(path, "w+", np.float16, (M, 64, 384))
+    ok = np.zeros(M, np.uint8)
+    plan = build.plan_fill(FKEYS[c], AVAIL[c])
+    for i, (g, (src, dst)) in enumerate(sorted(plan.items())):
+        r = rclone("copyto", f"{SRC_FEAT}/{g}/{c}.npy", "/tmp/goi.npy")
+        if r.returncode != 0:
+            print("  lỗi tải", g, r.stderr[-300:]); continue
+        build.fill_from_archive(out, ok, "/tmp/goi.npy", src, dst)
+        os.remove("/tmp/goi.npy")
+        print(f"  {c} {i + 1}/{len(plan)} {g}: {len(dst)} khung", flush=True)
+    out.flush(); del out
+    FR[c], OK[c] = np.load(path, mmap_mode="r"), ok
+    print(f"{c}: {ok.mean():.1%} khung có đặc trưng (khung t: {ok[RT].mean():.1%}), {os.path.getsize(path) / 1e9:.1f} GB")
+print(f"gom xong trong {time.time() - t:.0f} s")
+assert OK["CAM_F0"][RT].all(), "có cảnh thiếu đặc trưng F0 khung t sau khi gom"
 ''')
 c.md("""## Ô 9. Chạy mô hình
 `best.pt` của lần train `RUN`. Với mỗi cảnh: ⑦ chấm 256 quỹ đạo → top-16 → ⑥ chấm lại → chọn theo `Final = Score₇ + λ·log ŝ`.
 In thêm L2 so với người lái (chỉ để tham khảo; điểm chính là PDMS ở notebook 04).""")
 c.code(r'''
 dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-assert rclone("copyto", f"gdrive:navsim_ckpt/{RUN}/{CKPT}", "/tmp/ckpt.pt").returncode == 0, "không tải được checkpoint"
 model, cfg, EPOCH = load_checkpoint("/tmp/ckpt.pt", dev)
 print(f"{RUN}/{CKPT}: epoch {EPOCH}, cam {cfg.cams}")
 t = time.time()
-P = predict(model, np.load(FR, mmap_mode="r"), RT, RTM, np.stack([r["ego"] for r in SEL]), LAMS, dev=dev)
+P = predict(model, FR, RT, RTM, np.stack([r["ego"] for r in SEL]), LAMS, dev=dev, ok=OK)
 print(f"xong {len(SEL)} cảnh trong {time.time() - t:.0f} s")
 
 TOK = np.array([r["token"] for r in REC])
@@ -690,10 +707,11 @@ if KIEM_TRA_ANH:
     # Mô hình nhìn ảnh thật sự thì PDMS phải tụt rõ so với mo_hinh_lam1.
     ego_sel = np.stack([r["ego"] for r in SEL])
     hv = np.random.default_rng(0).permutation(len(SEL))
-    thu = {"kiem_tra_anh_canh_khac": (np.load(FR, mmap_mode="r"), RT[hv], RTM[hv]),
-           "kiem_tra_anh_bang_0": (np.zeros((1, 64, 384), np.float16), np.zeros(len(SEL), int), np.zeros(len(SEL), int))}
-    for ten, (fr, rt, rtm) in thu.items():
-        p = predict(model, fr, rt, rtm, ego_sel, (1.0,), dev=dev, log_every=0)["lam1"]
+    thu = {"kiem_tra_anh_canh_khac": (FR, RT[hv], RTM[hv], OK),
+           "kiem_tra_anh_bang_0": ({c: np.zeros((1, 64, 384), np.float16) for c in CAMS}, np.zeros(len(SEL), int),
+                                   np.zeros(len(SEL), int), None)}
+    for ten, (fr, rt, rtm, okk) in thu.items():
+        p = predict(model, fr, rt, rtm, ego_sel, (1.0,), dev=dev, log_every=0, ok=okk)["lam1"]
         a = CV.copy(); a[co] = p[j]; KQ[ten] = a
         print(f"{ten}: khác lựa chọn có ảnh đúng ở {(np.abs(a - KQ['mo_hinh_lam1']).max((1, 2)) > 1e-3).mean():.1%} cảnh")
 print(f"{(~co).sum()} cảnh không có đặc trưng → dùng vận tốc không đổi")
@@ -705,7 +723,7 @@ c.md("## Ô 10. Ghi kết quả lên Drive")
 c.code(r'''
 os.makedirs(f"{WORK}/out", exist_ok=True)
 np.savez_compressed(f"{WORK}/out/du_doan.npz", **KQ)
-info = {"run": RUN, "ckpt": CKPT, "epoch": EPOCH, "feat_ver": FEAT_VER, "navsim_ref": NAVSIM_REF, "so_canh": int(len(TOK)),
+info = {"run": RUN, "ckpt": CKPT, "epoch": EPOCH, "cams": CAMS, "feat_ver": FEAT_VER, "navsim_ref": NAVSIM_REF, "so_canh": int(len(TOK)),
         "so_token_yaml": len(TOKENS), "canh_khong_dac_trung": int((~co).sum()), "tm05_dung_tam_khung_t": int(N_THAY),
         "phuong_an": [k for k in KQ if k != "token"]}
 json.dump(info, open(f"{WORK}/out/thong_tin.json", "w"), ensure_ascii=False, indent=1)
@@ -755,7 +773,8 @@ import os, re, io, sys, json, time, glob, shutil, zipfile, tarfile, subprocess
 import numpy as np
 
 REPO = "{REPO}"
-RUNS = ["f0_v1"]                  # các lần train đã chạy notebook 03 (gdrive:navsim_eval/navtest/<RUN>/du_doan.npz)
+RUNS = ["f3_v1"]                  # các lần train đã chạy notebook 03 (gdrive:navsim_eval/navtest/<RUN>/du_doan.npz)
+SO_VOI = "f0_v1"                  # Ô 12: so từng cảnh với lần train này (đã chấm trước đó, đọc CSV trên Drive); None = bỏ
 NAVSIM_GIT = "{NAVSIM_GIT}"
 NAVSIM_REF, NUPLAN_REF = "v1.1", "nuplan-devkit-v1.2"
 CHAY_THU = True                   # Ô 7: thử trên 3 log trước khi chạy hết
@@ -928,6 +947,12 @@ COT_CSV = ["no_at_fault_collisions", "drivable_area_compliance", "time_to_collis
 def doc_csv(path, tok):
     r = {row["token"]: [float(row[c]) for c in COT_CSV] for row in csv.DictReader(open(path)) if row["token"] != "average"}
     return np.array([r[t] for t in tok])
+def nhom_tinh_huong(pr):
+    gt = pr["nguoi_lai"]; v = pr["van_toc_khong_doi"][:, 0, 0] / 0.5; x, y = gt[:, -1, 0], gt[:, -1, 1]
+    return {"đang chạy rồi dừng (v > 3 m/s, đi < 8 m)": (v > 3) & (x < 8), "xuất phát (v < 0.5, đi > 4 m)": (v < .5) & (x > 4),
+            "chậm (0.5–5 m/s)": (v >= .5) & (v < 5), "vừa (5–10 m/s)": (v >= 5) & (v < 10), "nhanh (> 10 m/s)": v >= 10,
+            "đi thẳng (|y| < 1 m)": np.abs(y) < 1, "rẽ nhẹ (1–5 m)": (np.abs(y) >= 1) & (np.abs(y) < 5),
+            "rẽ trái gắt (y > 5 m)": y > 5, "rẽ phải gắt (y < −5 m)": y < -5, "TẤT CẢ": np.ones(len(gt), bool)}
 for run in RUNS:
     pr = np.load(f"/tmp/pred_{run}.npz", allow_pickle=False)
     tok = pr["token"].tolist()
@@ -938,11 +963,7 @@ for run in RUNS:
     for k in ("mo_hinh_lam1", "kiem_tra_anh_canh_khac", "kiem_tra_anh_bang_0", "van_toc_khong_doi"):
         if k in PA:
             print(f"   {k:24s} PDMS {PA[k][:, 4].mean() * 100:5.1f}   ({(PA[k][:, 4].mean() - goc.mean()) * 100:+5.1f} so với ảnh đúng)")
-    gt = pr["nguoi_lai"]; v = pr["van_toc_khong_doi"][:, 0, 0] / 0.5; x, y = gt[:, -1, 0], gt[:, -1, 1]
-    NHOM = {"đang chạy rồi dừng (v > 3 m/s, đi < 8 m)": (v > 3) & (x < 8), "xuất phát (v < 0.5, đi > 4 m)": (v < .5) & (x > 4),
-            "chậm (0.5–5 m/s)": (v >= .5) & (v < 5), "vừa (5–10 m/s)": (v >= 5) & (v < 10), "nhanh (> 10 m/s)": v >= 10,
-            "đi thẳng (|y| < 1 m)": np.abs(y) < 1, "rẽ nhẹ (1–5 m)": (np.abs(y) >= 1) & (np.abs(y) < 5),
-            "rẽ trái gắt (y > 5 m)": y > 5, "rẽ phải gắt (y < −5 m)": y < -5, "TẤT CẢ": np.ones(len(tok), bool)}
+    NHOM = nhom_tinh_huong(pr)
     print(f"== {run}  b. theo tình huống (PDMS ×100; NC, DAC, TTC của λ = 1)")
     print(f"   {'tình huống':40s} {'cảnh':>6s} {'người':>6s} {'λ0':>5s} {'λ1':>5s}    NC   DAC   TTC")
     for ten, m in NHOM.items():
@@ -950,7 +971,40 @@ for run in RUNS:
         print(f"   {ten:40s} {m.sum():6d} {PA['nguoi_lai'][m, 4].mean() * 100:6.1f} {PA['mo_hinh_lam0'][m, 4].mean() * 100:5.1f} "
               f"{A1[:, 4].mean() * 100:5.1f}  {A1[:, 0].mean() * 100:5.1f} {A1[:, 1].mean() * 100:5.1f} {A1[:, 2].mean() * 100:5.1f}")
 ''')
+d.md("""## Ô 12. So với lần train trước (`SO_VOI`), từng cảnh một
+Cùng 12 146 cảnh nên so **từng cặp**: chênh lệch PDMS và khoảng tin cậy 95 % (bootstrap 2 000 lần). Khoảng nằm hẳn trên 0
+thì cải thiện là thật, chứa 0 thì chưa kết luận được. Xem thêm theo tình huống (rẽ phải gắt, nhanh: chỗ 3 cam được kỳ vọng giúp).""")
+d.code(r'''
+def ci(d, B=2000, seed=0):
+    i = np.random.default_rng(seed).integers(0, len(d), (B, len(d)))
+    return np.percentile(d[i].mean(1), [2.5, 97.5]) * 100
+if SO_VOI:
+    os.makedirs(f"/tmp/ket_qua/{SO_VOI}", exist_ok=True)
+    for m in ("mo_hinh_lam0", "mo_hinh_lam1"):
+        if not os.path.exists(f"/tmp/ket_qua/{SO_VOI}/{m}.csv"):
+            assert rclone("copyto", f"{EVAL}/{SO_VOI}/ket_qua/{m}.csv", f"/tmp/ket_qua/{SO_VOI}/{m}.csv").returncode == 0, \
+                f"chưa có điểm của {SO_VOI} trên Drive"
+    for run in [r for r in RUNS if r != SO_VOI]:
+        pr = np.load(f"/tmp/pred_{run}.npz", allow_pickle=False)
+        tok = pr["token"].tolist()
+        NHOM = nhom_tinh_huong(pr)
+        for m in ("mo_hinh_lam1", "mo_hinh_lam0"):
+            A = doc_csv(f"/tmp/ket_qua/{run}/{m}.csv", tok)
+            B = doc_csv(f"/tmp/ket_qua/{SO_VOI}/{m}.csv", tok)
+            d = A[:, 4] - B[:, 4]
+            lo, hi = ci(d)
+            print(f"== {run} − {SO_VOI}, {m}: PDMS {100 * A[:, 4].mean():.1f} − {100 * B[:, 4].mean():.1f} = {100 * d.mean():+.2f} "
+                  f"(95 %: {lo:+.2f} … {hi:+.2f}) | NC {100 * (A[:, 0] - B[:, 0]).mean():+.2f}, DAC {100 * (A[:, 1] - B[:, 1]).mean():+.2f}, "
+                  f"TTC {100 * (A[:, 2] - B[:, 2]).mean():+.2f}, EP {100 * (A[:, 3] - B[:, 3]).mean():+.2f}")
+            if m == "mo_hinh_lam1":
+                print(f"   {'tình huống':40s} {'cảnh':>6s} {SO_VOI:>7s} {run:>7s}   chênh   95 %          DAC chênh")
+                for ten, mk in NHOM.items():
+                    lo, hi = ci(d[mk])
+                    print(f"   {ten:40s} {mk.sum():6d} {100 * B[mk, 4].mean():7.1f} {100 * A[mk, 4].mean():7.1f} "
+                          f"{100 * d[mk].mean():+7.2f}  [{lo:+.1f}, {hi:+.1f}]  {100 * (A[mk, 1] - B[mk, 1]).mean():+6.2f}")
+''')
 d.save("04_cham_diem_navsim.ipynb", gpu=False)
+
 
 
 # ============================================================================= 05
@@ -1240,7 +1294,7 @@ import numpy as np
 
 REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"
-RUN = "f0_v1"
+RUN = "f3_v1"                     # 1 cam: "f0_v1" (cam đọc từ checkpoint)
 CKPT = "best.pt"
 LAMS = [0.0, 1.0, 2.0]
 SPLIT = "warmup_two_stage"        # sau này: "navhard_two_stage" (cần tải ≈ 38 GB ảnh, notebook riêng)
@@ -1358,7 +1412,7 @@ if not os.path.exists(f"{MAPS_ROOT}/nuplan-maps-v1.0.json"):
 print("bản đồ:", sorted(os.listdir(MAPS_ROOT)), f"| {time.time() - t:.0f} s")
 ''')
 e.md("""## Ô 7. Đầu vào mô hình cho từng cảnh (đúng SceneLoader của navsim)
-Mỗi cảnh: trạng thái xe [20] (vận tốc, gia tốc, lệnh lái, 4 vị trí quá khứ) + đường dẫn ảnh CAM_F0 lúc t và t − 0.5 s.
+Mỗi cảnh: trạng thái xe [20] (vận tốc, gia tốc, lệnh lái, 4 vị trí quá khứ) + đường dẫn ảnh CAM_F0, L0, R0 lúc t và t − 0.5 s.
 Cảnh tổng hợp chỉ có 4 khung quá khứ nên **không có quỹ đạo người lái**.
 Mong đợi: `ảnh tổng hợp thiếu: t 0, t − 0.5 0`.""")
 e.code(r'''
@@ -1387,26 +1441,37 @@ n = len(glob.glob(f"{CACHE}/**/metric_cache.pkl", recursive=True))
 print(f"metric cache: {n} cảnh (cần {len(TOK)}), {(time.time() - t) / 60:.1f} phút")
 ''')
 e.md("""## Ô 9. Đặc trưng cảnh thật (giai đoạn 1): lấy sẵn trên Drive
-Ảnh tập test đã được notebook mã hoá chạy DINOv3 từ trước (`navsim_feat/…/test_camera`). Chỉ tải các gói chứa khung cần.""")
+Đọc từ checkpoint mô hình dùng cam nào. Ảnh tập test đã được notebook mã hoá chạy DINOv3 cho đủ 8 cam
+(`navsim_feat/…/test_camera`): chỉ tải các gói chứa khung cần.""")
 e.code(r'''
 t = time.time()
-def khoa(p):            # "<log>/CAM_F0/<mã>.jpg" → "<log>/<mã>" (khoá của file CAM_F0.txt)
+import torch
+assert rclone("copyto", f"gdrive:navsim_ckpt/{RUN}/{CKPT}", "/tmp/ckpt.pt").returncode == 0, "không tải được checkpoint"
+CAMS = list(torch.load("/tmp/ckpt.pt", map_location="cpu", weights_only=False)["cfg"]["cams"])
+print(f"{RUN}/{CKPT} dùng cam: {CAMS}")
+def khoa(p):            # "<log>/CAM_xx/<mã>.jpg" → "<log>/<mã>" (khoá của file CAM_xx.txt)
     return f"{p.split('/')[0]}/{os.path.basename(p).rsplit('.', 1)[0]}" if p else ""
+def duong(c, w):        # cột đường dẫn ảnh của cam c, w = "t" hoặc "tm"
+    return DV[f"anh_{w}_{c}"]
 m1 = STAGE == 1
-K1 = sorted({khoa(p) for p in np.r_[DV["anh_t"][m1], DV["anh_tm"][m1]] if p})
 done = rclone("lsf", "-R", "--files-only", "--include", "done.json", SRC_FEAT).stdout.split()
 GOI = sorted(p.rsplit("/", 1)[0] for p in done if p.startswith("test_camera/"))
-rclone("copy", SRC_FEAT, "/tmp/feat_txt", "--include", "test_camera/*/CAM_F0.txt", "--transfers", "16")
-AVAIL = build.read_avail({g: f"/tmp/feat_txt/{g}/CAM_F0.txt" for g in GOI if os.path.exists(f"/tmp/feat_txt/{g}/CAM_F0.txt")})
-F1 = np.zeros((len(K1), 64, 384), np.float16)
-ok1 = np.zeros(len(K1), np.uint8)
-plan = build.plan_fill(K1, AVAIL)
-for g, (src, dst) in sorted(plan.items()):
-    assert rclone("copyto", f"{SRC_FEAT}/{g}/CAM_F0.npy", "/tmp/goi.npy").returncode == 0, g
-    build.fill_from_archive(F1, ok1, "/tmp/goi.npy", src, dst)
-    os.remove("/tmp/goi.npy")
-print(f"{int(ok1.sum())}/{len(K1)} khung cảnh thật có đặc trưng, từ {len(plan)} gói, {time.time() - t:.0f} s")
-assert ok1.all(), "thiếu đặc trưng của một số khung cảnh thật"
+inc = sum([["--include", f"test_camera/*/{c}.txt"] for c in CAMS], [])
+rclone("copy", SRC_FEAT, "/tmp/feat_txt", *inc, "--transfers", "16")
+AVAIL, K1, F1, OK1 = {}, {}, {}, {}
+for c in CAMS:
+    AVAIL[c] = build.read_avail({g: f"/tmp/feat_txt/{g}/{c}.txt" for g in GOI if os.path.exists(f"/tmp/feat_txt/{g}/{c}.txt")})
+    K1[c] = sorted({khoa(p) for p in np.r_[duong(c, "t")[m1], duong(c, "tm")[m1]] if p})
+    F1[c] = np.zeros((len(K1[c]), 64, 384), np.float16)
+    OK1[c] = np.zeros(len(K1[c]), np.uint8)
+    plan = build.plan_fill(K1[c], AVAIL[c])
+    for g, (src, dst) in sorted(plan.items()):
+        assert rclone("copyto", f"{SRC_FEAT}/{g}/{c}.npy", "/tmp/goi.npy").returncode == 0, g
+        build.fill_from_archive(F1[c], OK1[c], "/tmp/goi.npy", src, dst)
+        os.remove("/tmp/goi.npy")
+    print(f"{c}: {int(OK1[c].sum())}/{len(K1[c])} khung cảnh thật có đặc trưng, từ {len(plan)} gói")
+print(f"{time.time() - t:.0f} s")
+assert OK1["CAM_F0"].all(), "thiếu đặc trưng F0 của một số khung cảnh thật"
 ''')
 e.md("""## Ô 10. Mã hoá ảnh cảnh tổng hợp (giai đoạn 2) bằng DINOv3
 `prep/dino.py` lặp lại đúng các bước của notebook mã hoá (giải mã 1/2, cắt 60 px trên/dưới, 512 × 256, ViT-S+/16, gộp 8 × 8).
@@ -1437,14 +1502,18 @@ def ma_hoa_files(paths, batch=64):
 
 t = time.time()
 m2 = STAGE == 2
-P2 = sorted({p for p in np.r_[DV["anh_t"][m2], DV["anh_tm"][m2]] if p})
-F2 = ma_hoa_files([f"{SPLIT_DIR}/sensor_blobs/{p}" for p in P2])
-print(f"mã hoá {len(P2)} ảnh tổng hợp trong {time.time() - t:.0f} s | NaN: {bool(np.isnan(F2.astype(np.float32)).any())}")
+P2, F2 = {}, {}
+for c in CAMS:
+    P2[c] = sorted({p for p in np.r_[duong(c, "t")[m2], duong(c, "tm")[m2]]
+                    if p and os.path.exists(f"{SPLIT_DIR}/sensor_blobs/{p}")})
+    F2[c] = ma_hoa_files([f"{SPLIT_DIR}/sensor_blobs/{p}" for p in P2[c]])
+    print(f"{c}: mã hoá {len(P2[c])} ảnh tổng hợp | NaN: {bool(np.isnan(F2[c].astype(np.float32)).any())}")
+print(f"{time.time() - t:.0f} s")
 
 if KIEM_TRA_MA_HOA:
     t = time.time()
-    g0 = AVAIL[K1[0]][0]
-    can = {k for k in K1 if AVAIL[k][0] == g0}
+    g0 = AVAIL["CAM_F0"][K1["CAM_F0"][0]][0]
+    can = {k for k in K1["CAM_F0"] if AVAIL["CAM_F0"][k][0] == g0}
     can = set(sorted(can)[:16])
     os.makedirs("/tmp/anh_that", exist_ok=True)
     unz = ["pigz", "-dc"] if shutil.which("pigz") else ["gzip", "-dc"]
@@ -1465,7 +1534,7 @@ if KIEM_TRA_MA_HOA:
     p2.kill(); p1.kill(); p2.wait(); p1.wait()
     ks = sorted(lay)
     moi = ma_hoa_files([lay[k] for k in ks])
-    cu = F1[[K1.index(k) for k in ks]]
+    cu = F1["CAM_F0"][[K1["CAM_F0"].index(k) for k in ks]]
     cos = dino.cosine_rows(moi, cu)
     print(f"kiểm tra mã hoá: {len(ks)} ảnh thật từ {g0.split('/')[-1]}, cosine với đặc trưng đã lưu = {cos:.4f} "
           f"({time.time() - t:.0f} s)")
@@ -1475,20 +1544,29 @@ e.md("""## Ô 11. Chạy mô hình cho mọi cảnh
 Giống notebook 03: ⑦ chấm 256 quỹ đạo → top-16 → ⑥ chấm lại → `Final = Score₇ + λ·log ŝ`.
 In L2 so với người lái cho giai đoạn 1 (chỉ để kiểm tra; giai đoạn 2 không có người lái).""")
 e.code(r'''
-FR = np.concatenate([F1, F2])
-hang = {**{k: i for i, k in enumerate(K1)}, **{p: len(K1) + i for i, p in enumerate(P2)}}
-def hang_cua(p, s):
-    return hang.get(khoa(p) if s == 1 else p, -1)
-RT = np.array([hang_cua(p, s) for p, s in zip(DV["anh_t"], STAGE)])
-RTM = np.array([hang_cua(p, s) for p, s in zip(DV["anh_tm"], STAGE)])
-print("cảnh thiếu ảnh t:", int((RT < 0).sum()), "| thiếu t − 0.5 s (dùng tạm ảnh t):", int((RTM < 0).sum()))
-assert (RT >= 0).all()
+# bảng khung chung cho mọi cam: hàng i = cảnh i lúc t, hàng N + i = cảnh i lúc t − 0.5 s (thiếu → dùng tạm lúc t)
+N = len(TOK)
+FR = {c: np.zeros((2 * N, 64, 384), np.float16) for c in CAMS}
+OK = {c: np.zeros(2 * N, np.uint8) for c in CAMS}
+for c in CAMS:
+    h1 = {k: i for i, k in enumerate(K1[c])}
+    h2 = {p: i for i, p in enumerate(P2[c])}
+    for w, off in (("t", 0), ("tm", N)):
+        for i, (p, s) in enumerate(zip(duong(c, w), STAGE)):
+            if s == 1 and h1.get(khoa(p), -1) >= 0 and OK1[c][h1[khoa(p)]]:
+                FR[c][off + i], OK[c][off + i] = F1[c][h1[khoa(p)]], 1
+            elif s == 2 and p in h2:
+                FR[c][off + i], OK[c][off + i] = F2[c][h2[p]], 1
+    thieu_tm = OK[c][N:] == 0
+    FR[c][N:][thieu_tm], OK[c][N:][thieu_tm] = FR[c][:N][thieu_tm], OK[c][:N][thieu_tm]
+    print(f"{c}: thiếu ảnh t {int((OK[c][:N] == 0).sum())} cảnh, thiếu t − 0.5 s (đã dùng tạm ảnh t) {int(thieu_tm.sum())} cảnh")
+assert OK["CAM_F0"][:N].all(), "có cảnh thiếu ảnh F0 lúc t"
+RT, RTM = np.arange(N), N + np.arange(N)
 
 dev = torch.device("cuda")
-assert rclone("copyto", f"gdrive:navsim_ckpt/{RUN}/{CKPT}", "/tmp/ckpt.pt").returncode == 0, "không tải được checkpoint"
 model, cfg, EPOCH = load_checkpoint("/tmp/ckpt.pt", dev)
 print(f"{RUN}/{CKPT}: epoch {EPOCH}, cam {cfg.cams}")
-P = predict(model, FR, RT, RTM, EGO, LAMS, dev=dev, log_every=0)
+P = predict(model, FR, RT, RTM, EGO, LAMS, dev=dev, log_every=0, ok=OK)
 KQ = {"token": TOK, "stage": STAGE, "van_toc_khong_doi": constant_velocity(EGO)}
 for l in LAMS:
     KQ[f"mo_hinh_lam{l:g}"] = P[f"lam{l:g}"]
@@ -1528,7 +1606,7 @@ for g, ten in (("stage_one", "giai đoạn 1 (cảnh thật)"), ("stage_two", "g
     for m, r in TONG.items():
         print(f"{m:20s}" + "".join(f"{100 * r[f'{c}_{g}']:7.1f}" if f"{c}_{g}" in r else f"{'—':>7s}" for c in COT))
 
-info = {"run": RUN, "ckpt": CKPT, "epoch": EPOCH, "split": SPLIT, "navsim_commit": NAVSIM_COMMIT, "feat_ver": FEAT_VER,
+info = {"run": RUN, "ckpt": CKPT, "epoch": EPOCH, "cams": CAMS, "split": SPLIT, "navsim_commit": NAVSIM_COMMIT, "feat_ver": FEAT_VER,
         "so_canh_giai_doan_1": int(m1.sum()), "so_canh_giai_doan_2": int(m2.sum()),
         "cosine_kiem_tra_ma_hoa": float(cos) if KIEM_TRA_MA_HOA else None}
 json.dump(info, open(f"{OUT}/thong_tin.json", "w"), ensure_ascii=False, indent=1)

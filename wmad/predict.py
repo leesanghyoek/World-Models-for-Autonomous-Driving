@@ -29,14 +29,21 @@ def constant_velocity(ego):
 
 
 @torch.no_grad()
-def predict(model, frames, row_t, row_tm, ego, lams=(0.0, 1.0, 2.0), batch=256, dev=None, log_every=10):
-    """Bản 1 cam (CAM_F0).
-    frames: mảng/memmap [M, 64, D] đặc trưng F0; row_t, row_tm [N] số hàng của khung t và t − 0.5 s
-    (row_tm = −1 → dùng tạm khung t); ego [N, 20].
+def predict(model, frames, row_t, row_tm, ego, lams=(0.0, 1.0, 2.0), batch=256, dev=None, log_every=10, ok=None):
+    """Chạy mô hình cho N cảnh, 1 cam hoặc 3 cam (theo model.cfg.cams).
+    frames: {cam: mảng/memmap [M, 64, D]} (hàng giống nhau giữa các cam), hoặc một mảng = chỉ CAM_F0;
+    ok: {cam: [M]} khung có đặc trưng (thiếu → token 0, như lúc train); row_t, row_tm [N] số hàng của khung t và
+    t − 0.5 s (row_tm = −1 → dùng tạm khung t); ego [N, 20].
     → {"lam<λ>": [N, 8, 3]} cho từng λ, "vocab_idx_lam<λ>": [N] và "s_wm": [N, 16] (điểm ⑥ của top-16)."""
-    assert tuple(model.cfg.cams) == ("CAM_F0",), "predict() hiện chỉ hỗ trợ mô hình 1 cam"
+    from prep.build import ghep_anh
+    cams = tuple(model.cfg.cams)
+    if not isinstance(frames, dict):
+        frames = {"CAM_F0": frames}
+    thieu = [c for c in cams if c not in frames]
+    assert not thieu, f"mô hình dùng {cams} nhưng thiếu đặc trưng {thieu}"
     dev = dev or next(model.parameters()).device
     N = len(row_t)
+    row_t = np.asarray(row_t)
     row_tm = np.where(np.asarray(row_tm) < 0, row_t, row_tm)
     out = {f"lam{l:g}": np.zeros((N, 8, 3), np.float32) for l in lams}
     out.update({f"vocab_idx_lam{l:g}": np.zeros(N, np.int64) for l in lams})
@@ -44,7 +51,7 @@ def predict(model, frames, row_t, row_tm, ego, lams=(0.0, 1.0, 2.0), batch=256, 
     n_batch = (N + batch - 1) // batch
     for bi, s in enumerate(range(0, N, batch)):
         e = min(N, s + batch)
-        img = np.concatenate([np.asarray(frames[row_t[s:e]]), np.asarray(frames[row_tm[s:e]])], 1)   # [b, 128, D]
+        img = ghep_anh(frames, cams, model.cfg.tok_per_cam, row_t[s:e], row_tm[s:e], ok)    # [b, n_img, D]
         img = torch.from_numpy(img).to(dev)
         eg = torch.from_numpy(np.asarray(ego[s:e], np.float32)).to(dev)
         with torch.autocast(dev.type, dtype=torch.float16, enabled=dev.type == "cuda"):
