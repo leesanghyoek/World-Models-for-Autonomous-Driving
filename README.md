@@ -33,6 +33,7 @@ Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
 | 4 | `notebooks/04_cham_diem_navsim.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/ket_qua/*.csv`: PDMS **chính thức** của navsim v1.1 |
 | 5 | `notebooks/05_video_minh_hoa.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/video/*.mp4`: clip từng cảnh (ảnh camera thật + bản đồ từ trên xuống) |
 | 6 | `notebooks/06_navsim_v2_warmup.ipynb` | GPU T4 | `My Drive/navsim_eval/warmup_two_stage/<RUN>/`: EPDMS **chính thức** của navsim v2.2 (hai giai đoạn, cảnh tổng hợp 3DGS) |
+| 7 | `notebooks/07_minh_hoa_v1_v2.ipynb` | CPU | `My Drive/navsim_eval/warmup_two_stage/<RUN>/minh_hoa/`: hình so sánh v1 / v2 GĐ1 / GĐ2, điểm theo độ lệch xuất phát, video cảnh gốc → cảnh GĐ2 |
 
 Các notebook đều cần secret `RCLONE_CONF`, tức file cấu hình rclone đã dùng để tải dữ liệu lên Drive. Notebook tự `git clone` repo này.
 
@@ -45,6 +46,9 @@ Hai phương án mốc đi kèm để kiểm tra bộ chấm: quỹ đạo ngư�
 Cảnh thật (giai đoạn 1) dùng đặc trưng DINOv3 có sẵn trên Drive; ảnh cảnh tổng hợp (giai đoạn 2) được mã hoá lại bằng
 `prep/dino.py` và kiểm tra khớp đặc trưng lúc train (cosine ≥ 0.99). Điểm EPDMS do `run_pdm_score_from_submission.py` của navsim
 tính (`navsim_eval/v2_score.py`). Cảnh tổng hợp không có quỹ đạo người lái nên không có mốc "người lái" ở v2.
+
+**Minh hoạ v1 + v2 (bước 7).** Notebook 07 không chấm lại: đọc kết quả của 04, 05, 06, đọc cảnh tổng hợp bằng
+`prep/v2_viz.py` (không cần navsim), tính độ lệch của từng điểm xuất phát GĐ2 so với người lái thật và tim làn, rồi vẽ hình + video.
 
 **Từ 1 cam lên 3 cam:**
 1. Chạy lại notebook 01 với `CAMS_LUU = ["CAM_F0", "CAM_L0", "CAM_R0"]`. Notebook chỉ gom thêm đặc trưng, cảnh và nhãn giữ nguyên.
@@ -80,9 +84,10 @@ python3 notebooks/make_notebooks.py   # sinh lại 2 notebook
 wmad/   config.py  model.py (②③④⑤⑦⑥⑧)  losses.py  data.py  train.py  viz.py  fake.py
 prep/   meta.py (pickle an toàn, cảnh 14 khung)  labels.py (nhãn PDM xấp xỉ, BEV, k-means)  scene_viz.py (vẽ cảnh, video)
         dino.py (mã hoá ảnh DINOv3 giống notebook mã hoá, cho ảnh chưa có đặc trưng)
+        v2_viz.py (đọc cảnh tổng hợp navsim v2 không cần navsim, hình + video so sánh v1 / v2)
         drivable.py (bản đồ nuPlan)  build.py (ghép cảnh, bảng khung)
 wmad/predict.py  chạy mô hình trên cảnh không nhãn (navtest), mốc vận tốc không đổi
 navsim_eval/  metric_cache.py  score.py   (navsim v1.1)   v2_dump.py  v2_score.py   (navsim v2.2)   — chạy trong môi trường navsim, Python 3.9
 tests/  test_prep.py  smoke_model.py
-notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup
+notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup, 07_minh_hoa_v1_v2
 ```
