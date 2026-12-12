@@ -32,12 +32,19 @@ Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
 | 3 | `notebooks/03_du_doan_navtest.ipynb` | GPU T4 | `My Drive/navsim_eval/navtest/<RUN>/du_doan.npz` (quỹ đạo `[8, 3]` cho ≈ 12 146 cảnh navtest) |
 | 4 | `notebooks/04_cham_diem_navsim.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/ket_qua/*.csv`: PDMS **chính thức** của navsim v1.1 |
 | 5 | `notebooks/05_video_minh_hoa.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/video/*.mp4`: clip từng cảnh (ảnh camera thật + bản đồ từ trên xuống) |
+| 6 | `notebooks/06_navsim_v2_warmup.ipynb` | GPU T4 | `My Drive/navsim_eval/warmup_two_stage/<RUN>/`: EPDMS **chính thức** của navsim v2.2 (hai giai đoạn, cảnh tổng hợp 3DGS) |
 
 Các notebook đều cần secret `RCLONE_CONF`, tức file cấu hình rclone đã dùng để tải dữ liệu lên Drive. Notebook tự `git clone` repo này.
 
 **Chấm điểm chính thức (bước 3–4).** Notebook 04 tạo môi trường Python 3.9 riêng bằng `uv`, cài navsim v1.1 + nuplan-devkit v1.2,
 tạo metric cache cho navtest (lưu lên Drive để dùng lại) rồi gọi đúng `navsim.evaluate.pdm_score` (`navsim_eval/score.py`).
 Hai phương án mốc đi kèm để kiểm tra bộ chấm: quỹ đạo người lái (phải ≈ 94.8) và vận tốc không đổi (≈ 20.6).
+
+**NAVSIM v2 (bước 6).** Notebook 06 cài navsim v2.2 (commit cố định) trong môi trường Python 3.9 riêng, tải bộ `warmup_two_stage`
+(1.16 GB, HuggingFace OpenDriveLab/OpenScene), gom đầu vào bằng đúng `SceneLoader` của navsim (`navsim_eval/v2_dump.py`).
+Cảnh thật (giai đoạn 1) dùng đặc trưng DINOv3 có sẵn trên Drive; ảnh cảnh tổng hợp (giai đoạn 2) được mã hoá lại bằng
+`prep/dino.py` và kiểm tra khớp đặc trưng lúc train (cosine ≥ 0.99). Điểm EPDMS do `run_pdm_score_from_submission.py` của navsim
+tính (`navsim_eval/v2_score.py`). Cảnh tổng hợp không có quỹ đạo người lái nên không có mốc "người lái" ở v2.
 
 **Từ 1 cam lên 3 cam:**
 1. Chạy lại notebook 01 với `CAMS_LUU = ["CAM_F0", "CAM_L0", "CAM_R0"]`. Notebook chỉ gom thêm đặc trưng, cảnh và nhãn giữ nguyên.
@@ -72,9 +79,10 @@ python3 notebooks/make_notebooks.py   # sinh lại 2 notebook
 ```
 wmad/   config.py  model.py (②③④⑤⑦⑥⑧)  losses.py  data.py  train.py  viz.py  fake.py
 prep/   meta.py (pickle an toàn, cảnh 14 khung)  labels.py (nhãn PDM xấp xỉ, BEV, k-means)  scene_viz.py (vẽ cảnh, video)
+        dino.py (mã hoá ảnh DINOv3 giống notebook mã hoá, cho ảnh chưa có đặc trưng)
         drivable.py (bản đồ nuPlan)  build.py (ghép cảnh, bảng khung)
 wmad/predict.py  chạy mô hình trên cảnh không nhãn (navtest), mốc vận tốc không đổi
-navsim_eval/  metric_cache.py  score.py   (chạy trong môi trường navsim, Python 3.9)
+navsim_eval/  metric_cache.py  score.py   (navsim v1.1)   v2_dump.py  v2_score.py   (navsim v2.2)   — chạy trong môi trường navsim, Python 3.9
 tests/  test_prep.py  smoke_model.py
-notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa
+notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup
 ```

@@ -206,9 +206,14 @@ def draw_bev(ax, geoms, tracks, trajs, t, view=(-20, 60, -32, 32), title=None, l
     for a in geoms.get("vach", []):
         r = rot(a)
         ax.plot(r[:, 0], r[:, 1], color=MAU["vach"], lw=0.6, ls=(0, (4, 4)), zorder=3)
+    # đèn giao thông: ô vuông nhỏ ở đầu làn vào ngã tư (vạch dừng), KHÔNG vẽ cả làn để khỏi nhầm với quỹ đạo
+    da_ghi = set()
     for a, do in lights:
-        r = rot(a)
-        ax.plot(r[:, 0], r[:, 1], color="#e03131" if do else "#2f9e44", lw=2.5, alpha=0.8, zorder=4)
+        r = rot(a[:1])
+        nhan = "đèn đỏ" if do else "đèn xanh"
+        ax.plot(r[:, 0], r[:, 1], "s", ms=6, mfc="#e03131" if do else "#2f9e44", mec="k", mew=0.6, zorder=4,
+                label=None if nhan in da_ghi else nhan)
+        da_ghi.add(nhan)
     for name, x, y, th, l, w in agents_at(tracks, t):
         c = box_corners(np.array([x]), np.array([y]), np.array([th]), np.array([l]), np.array([w]))[0]
         loai = "nguoi" if name in ("pedestrian", "bicycle") else ("xe" if name == "vehicle" else "vat")
