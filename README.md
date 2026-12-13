@@ -35,6 +35,7 @@ Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
 | 6 | `notebooks/06_navsim_v2_warmup.ipynb` | GPU T4 | `My Drive/navsim_eval/warmup_two_stage/<RUN>/`: EPDMS **chính thức** của navsim v2.2 (hai giai đoạn, cảnh tổng hợp 3DGS) |
 | 7 | `notebooks/07_minh_hoa_v1_v2.ipynb` | CPU | `My Drive/navsim_eval/warmup_two_stage/<RUN>/minh_hoa/`: hình so sánh v1 / v2 GĐ1 / GĐ2, điểm theo độ lệch xuất phát, video cảnh gốc → cảnh GĐ2 |
 | 8 | `notebooks/08_so_sanh_1cam_3cam.ipynb` | CPU | `My Drive/navsim_eval/so_sanh/<RUN_A>_vs_<RUN_B>/`: so từng cảnh hai lần train (v1 + v2 GĐ2, khoảng tin cậy), nguyên nhân lỗi còn lại → hướng sửa, video 3 cam + bản đồ + bảng điểm |
+| 9 | `notebooks/09_chon_trong_so.ipynb` | GPU | `My Drive/navsim_eval/chon_trong_so/<RUN>/`: dò trọng số chọn quỹ đạo (w_NC … w_C, λ, top-k) trên val của navtrain, kiểm định chéo theo log, `trong_so_chon.json` cho notebook 03 / 06 (phương án `mo_hinh_ts`) |
 
 Các notebook đều cần secret `RCLONE_CONF`, tức file cấu hình rclone đã dùng để tải dữ liệu lên Drive. Notebook tự `git clone` repo này.
 
@@ -54,6 +55,13 @@ tính (`navsim_eval/v2_score.py`). Cảnh tổng hợp không có quỹ đạo n
 **So sánh hai lần train (bước 8).** Notebook 08 đọc kết quả 03, 04, 06 của `RUN_A` (mặc định `f0_v1`, 1 cam) và `RUN_B`
 (`f3_v1`, 3 cam): chênh từng cảnh theo tình huống có khoảng tin cậy, nguyên nhân các cảnh điểm thấp (Ô 8 xếp loại lỗi theo số điểm
 mất kèm hướng sửa), và video từng cảnh: ảnh L0, F0, R0 có chiếu quỹ đạo của hai mô hình, bản đồ, bảng điểm.
+
+**Dò trọng số chọn quỹ đạo (bước 9), không train lại.** Công thức chọn `Score = w_im·log p_im + Σ w·log(điểm phụ)`, top-k,
+`Final = Score + λ·log ŝ` đang để mọi trọng số = 1, λ = 1, k = 16. Notebook 09 chạy `best.pt` một lần trên val của navtrain,
+⑥ chấm cả 256 quỹ đạo, rồi dò bằng numpy (`wmad/chon_trong_so.py`) với PDMS xấp xỉ tra từ `labels.npy`. Mức tăng báo cáo là
+mức **ngoài mẫu** (kiểm định chéo 4 phần theo log, khoảng tin cậy bootstrap theo log). Không dò trên navtest.
+Dùng: notebook 03 với `TRONG_SO = True` thêm phương án `mo_hinh_ts` vào `du_doan.npz` (`wmad/predict.py: dung_trong_so`),
+notebook 04 Ô 13 so `mo_hinh_ts` với `mo_hinh_lam1` từng cảnh trên navtest; notebook 06 cũng có `TRONG_SO`.
 
 **3 cam (mặc định từ 2026-12-13):** notebook 01 và 02 mặc định 3 cam (F0, L0, R0), lần train `f3_v1` khởi tạo từ `f0_v1/best.pt`.
 1. Notebook 01: thư mục trên Drive đã có cảnh + nhãn nên chỉ gom thêm `frames_CAM_L0.npy`, `frames_CAM_R0.npy` (≈ 4.5 GB mỗi cam).
@@ -83,7 +91,7 @@ Quay về 1 cam: `CAMS = ["CAM_F0"]`, `INIT_FROM = None`, `RUN` khác.
 ```bash
 python3 tests/test_prep.py        # chỉ cần numpy + PIL: đọc pickle an toàn, cảnh, khung, vocab, nhãn PDM, BEV
 python tests/smoke_model.py       # cần PyTorch (notebook 02, Ô 5): shape, tham số, loss giảm, 1 cam → 3 cam
-python3 notebooks/make_notebooks.py   # sinh lại 2 notebook
+python3 notebooks/make_notebooks.py   # sinh lại các notebook
 ```
 
 ## Cấu trúc
@@ -95,8 +103,9 @@ prep/   meta.py (pickle an toàn, cảnh 14 khung)  labels.py (nhãn PDM xấp x
         v2_viz.py (đọc cảnh tổng hợp navsim v2 không cần navsim, hình + video so sánh v1 / v2)
         compare_viz.py (so hai lần train: 3 ảnh camera + bản đồ + bảng điểm, hình chênh lệch theo tình huống)
         drivable.py (bản đồ nuPlan)  build.py (ghép cảnh, bảng khung)
-wmad/predict.py  chạy mô hình trên cảnh không nhãn (navtest), mốc vận tốc không đổi
+wmad/predict.py  chạy mô hình trên cảnh không nhãn (navtest), mốc vận tốc không đổi, áp bộ trọng số chọn của notebook 09
+wmad/chon_trong_so.py  dò trọng số chọn quỹ đạo trên val (notebook 09): chấm 256 quỹ đạo một lần, chọn bằng numpy, kiểm định chéo
 navsim_eval/  metric_cache.py  score.py   (navsim v1.1)   v2_dump.py  v2_score.py   (navsim v2.2)   — chạy trong môi trường navsim, Python 3.9
 tests/  test_prep.py  smoke_model.py
-notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup, 07_minh_hoa_v1_v2, 08_so_sanh_1cam_3cam
+notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup, 07_minh_hoa_v1_v2, 08_so_sanh_1cam_3cam, 09_chon_trong_so
 ```

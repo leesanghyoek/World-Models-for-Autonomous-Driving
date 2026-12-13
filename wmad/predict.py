@@ -3,6 +3,8 @@
 Dùng ở notebook 03. Kết quả được notebook 04 đưa vào bộ chấm PDM Score chính thức của navsim v1.1.
 Quỹ đạo theo đúng quy ước navsim: 8 điểm (x, y, θ) lúc t + 0.5 … t + 4 s, hệ toạ độ trục sau xe lúc t.
 """
+from contextlib import contextmanager
+
 import numpy as np
 import torch
 
@@ -17,6 +19,23 @@ def load_checkpoint(path, dev):
     model = WorldModelPlanner(cfg, ck["model"]["vocab"].float().numpy())
     model.load_state_dict(ck["model"])
     return model.to(dev).eval(), cfg, ck.get("epoch")
+
+
+@contextmanager
+def dung_trong_so(model, ts):
+    """Tạm đổi công thức chọn quỹ đạo theo bộ trọng số của notebook 09 (w_im, w_NC … w_C, lam, top_k), xong thì trả lại.
+    with dung_trong_so(model, ts) as lam:  predict(model, …, (lam,))"""
+    cfg = model.cfg
+    cu = (cfg.w_im, cfg.w_sub, cfg.top_k, cfg.lam, model.w_sub)
+    try:
+        cfg.w_im = float(ts["w_im"])
+        cfg.w_sub = tuple(float(ts[k]) for k in ("w_NC", "w_DAC", "w_TTC", "w_EP", "w_C"))
+        cfg.top_k = int(ts["top_k"])
+        cfg.lam = float(ts["lam"])
+        model.w_sub = torch.tensor(cfg.w_sub, dtype=torch.float32, device=model.vocab.device)
+        yield cfg.lam
+    finally:
+        cfg.w_im, cfg.w_sub, cfg.top_k, cfg.lam, model.w_sub = cu
 
 
 def constant_velocity(ego):
@@ -42,6 +61,7 @@ def predict(model, frames, row_t, row_tm, ego, lams=(0.0, 1.0, 2.0), batch=256, 
     thieu = [c for c in cams if c not in frames]
     assert not thieu, f"mô hình dùng {cams} nhưng thiếu đặc trưng {thieu}"
     dev = dev or next(model.parameters()).device
+    batch = max(8, batch * 16 // max(model.cfg.top_k, 16))   # top_k lớn (notebook 09) → ⑥ chấm nhiều ứng viên: giảm lô cho vừa GPU
     N = len(row_t)
     row_t = np.asarray(row_t)
     row_tm = np.where(np.asarray(row_tm) < 0, row_t, row_tm)

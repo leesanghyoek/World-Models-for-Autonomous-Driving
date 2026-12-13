@@ -1,5 +1,5 @@
-"""Sinh 8 notebook Kaggle: 01 chuẩn bị dữ liệu, 02 train, 03 dự đoán navtest, 04 chấm navsim v1, 05 video, 06 chấm navsim v2,
-07 minh hoạ v1 + v2, 08 so sánh hai lần train (1 cam / 3 cam) bằng số liệu + video.
+"""Sinh 9 notebook Kaggle: 01 chuẩn bị dữ liệu, 02 train, 03 dự đoán navtest, 04 chấm navsim v1, 05 video, 06 chấm navsim v2,
+07 minh hoạ v1 + v2, 08 so sánh hai lần train (1 cam / 3 cam) bằng số liệu + video, 09 dò trọng số chọn quỹ đạo (không train lại).
 
 Chạy:  python3 notebooks/make_notebooks.py     (kiểm tra cú pháp từng ô code)
 Sửa nội dung ô thì sửa ở đây rồi chạy lại, không sửa tay file .ipynb.
@@ -573,7 +573,8 @@ rồi ghi quỹ đạo ra `gdrive:navsim_eval/navtest/<RUN>/du_doan.npz`. **Note
 
 Trong `du_doan.npz` có 5 phương án, mỗi cái `[N, 8, 3]`:
 `mo_hinh_lam0` (chỉ ⑦), `mo_hinh_lam1`, `mo_hinh_lam2` (⑦ + ⑥), `nguoi_lai` (quỹ đạo thật, để **kiểm tra bộ chấm**: phải ra ≈ 94.8),
-`van_toc_khong_doi` (mốc của navsim, phải ra ≈ 20.6).
+`van_toc_khong_doi` (mốc của navsim, phải ra ≈ 20.6). Nếu đã chạy notebook 09 và `TRONG_SO = True`: thêm `mo_hinh_ts`
+(cùng mô hình, công thức chọn đã dò trên val: `gdrive:navsim_eval/chon_trong_so/<RUN>/trong_so_chon.json`).
 
 **Chuẩn bị:** Accelerator **GPU T4** (CPU cũng chạy được, chậm hơn), Internet **On**, secret `RCLONE_CONF`. Khoảng 20–30 phút.
 """)
@@ -588,6 +589,7 @@ RUN = "f3_v1"                     # lần train cần đánh giá (gdrive:navsim
 CKPT = "best.pt"
 LAMS = [0.0, 1.0, 2.0]
 KIEM_TRA_ANH = True               # thêm 2 phương án kiểm tra: ảnh của cảnh khác / ảnh bằng 0 (λ = 1) → mô hình có thật sự nhìn ảnh?
+TRONG_SO = True                   # thêm phương án mo_hinh_ts: công thức chọn đã dò ở notebook 09 (bỏ qua nếu chưa chạy 09)
 NAVSIM_REF = "v1.1"
 NAVTEST_YAML = (f"https://raw.githubusercontent.com/autonomousvision/navsim/{{NAVSIM_REF}}/navsim/planning/script/config/"
                 "common/train_test_split/scene_filter/navtest.yaml")
@@ -715,6 +717,20 @@ if KIEM_TRA_ANH:
         p = predict(model, fr, rt, rtm, ego_sel, (1.0,), dev=dev, log_every=0, ok=okk)["lam1"]
         a = CV.copy(); a[co] = p[j]; KQ[ten] = a
         print(f"{ten}: khác lựa chọn có ảnh đúng ở {(np.abs(a - KQ['mo_hinh_lam1']).max((1, 2)) > 1e-3).mean():.1%} cảnh")
+TS = None
+if TRONG_SO:
+    from wmad.predict import dung_trong_so
+    if rclone("copyto", f"gdrive:navsim_eval/chon_trong_so/{RUN}/trong_so_chon.json", "/tmp/trong_so_chon.json").returncode == 0:
+        TS = json.load(open("/tmp/trong_so_chon.json"))
+        print("trọng số của notebook 09:", TS["trong_so"], "|", TS["ket_luan"])
+        if (TS["ckpt"], TS["epoch"]) != (CKPT, EPOCH):
+            print(f"⚠ notebook 09 dò trên {TS['ckpt']} epoch {TS['epoch']}, ở đây là {CKPT} epoch {EPOCH}: nên chạy lại notebook 09")
+        with dung_trong_so(model, TS["trong_so"]) as lam_ts:
+            p = predict(model, FR, RT, RTM, np.stack([r["ego"] for r in SEL]), (lam_ts,), dev=dev, log_every=0, ok=OK)[f"lam{lam_ts:g}"]
+        a = CV.copy(); a[co] = p[j]; KQ["mo_hinh_ts"] = a
+        print(f"mo_hinh_ts: khác mo_hinh_lam1 ở {(np.abs(a - KQ['mo_hinh_lam1']).max((1, 2)) > 1e-3).mean():.1%} cảnh")
+    else:
+        print("chưa có trong_so_chon.json của", RUN, "→ bỏ mo_hinh_ts (chạy notebook 09 trước nếu muốn)")
 print(f"{(~co).sum()} cảnh không có đặc trưng → dùng vận tốc không đổi")
 for k, v in KQ.items():
     if k != "token":
@@ -726,7 +742,7 @@ os.makedirs(f"{WORK}/out", exist_ok=True)
 np.savez_compressed(f"{WORK}/out/du_doan.npz", **KQ)
 info = {"run": RUN, "ckpt": CKPT, "epoch": EPOCH, "cams": CAMS, "feat_ver": FEAT_VER, "navsim_ref": NAVSIM_REF, "so_canh": int(len(TOK)),
         "so_token_yaml": len(TOKENS), "canh_khong_dac_trung": int((~co).sum()), "tm05_dung_tam_khung_t": int(N_THAY),
-        "phuong_an": [k for k in KQ if k != "token"]}
+        "phuong_an": [k for k in KQ if k != "token"], "trong_so_ts": TS["trong_so"] if TS else None}
 json.dump(info, open(f"{WORK}/out/thong_tin.json", "w"), ensure_ascii=False, indent=1)
 r = rclone("copy", f"{WORK}/out", DST)
 print("đã ghi" if r.returncode == 0 else r.stderr[-500:], DST, rclone("lsf", DST).stdout.split())
@@ -966,11 +982,13 @@ for run in RUNS:
             print(f"   {k:24s} PDMS {PA[k][:, 4].mean() * 100:5.1f}   ({(PA[k][:, 4].mean() - goc.mean()) * 100:+5.1f} so với ảnh đúng)")
     NHOM = nhom_tinh_huong(pr)
     print(f"== {run}  b. theo tình huống (PDMS ×100; NC, DAC, TTC của λ = 1)")
-    print(f"   {'tình huống':40s} {'cảnh':>6s} {'người':>6s} {'λ0':>5s} {'λ1':>5s}    NC   DAC   TTC")
+    co_ts = "mo_hinh_ts" in PA
+    print(f"   {'tình huống':40s} {'cảnh':>6s} {'người':>6s} {'λ0':>5s} {'λ1':>5s}    NC   DAC   TTC" + ("  dò(09)" if co_ts else ""))
     for ten, m in NHOM.items():
         A1 = PA["mo_hinh_lam1"][m]
         print(f"   {ten:40s} {m.sum():6d} {PA['nguoi_lai'][m, 4].mean() * 100:6.1f} {PA['mo_hinh_lam0'][m, 4].mean() * 100:5.1f} "
-              f"{A1[:, 4].mean() * 100:5.1f}  {A1[:, 0].mean() * 100:5.1f} {A1[:, 1].mean() * 100:5.1f} {A1[:, 2].mean() * 100:5.1f}")
+              f"{A1[:, 4].mean() * 100:5.1f}  {A1[:, 0].mean() * 100:5.1f} {A1[:, 1].mean() * 100:5.1f} {A1[:, 2].mean() * 100:5.1f}"
+              + (f"  {PA['mo_hinh_ts'][m, 4].mean() * 100:6.1f}" if co_ts else ""))
 ''')
 d.md("""## Ô 12. So với lần train trước (`SO_VOI`), từng cảnh một
 Cùng 12 146 cảnh nên so **từng cặp**: chênh lệch PDMS và khoảng tin cậy 95 % (bootstrap 2 000 lần). Khoảng nằm hẳn trên 0
@@ -1003,6 +1021,33 @@ if SO_VOI:
                     lo, hi = ci(d[mk])
                     print(f"   {ten:40s} {mk.sum():6d} {100 * B[mk, 4].mean():7.1f} {100 * A[mk, 4].mean():7.1f} "
                           f"{100 * d[mk].mean():+7.2f}  [{lo:+.1f}, {hi:+.1f}]  {100 * (A[mk, 1] - B[mk, 1]).mean():+6.2f}")
+''')
+d.md("""## Ô 13. Công thức chọn đã dò (notebook 09) có giúp trên navtest không
+Chỉ chạy khi `du_doan.npz` có `mo_hinh_ts` (notebook 03 với `TRONG_SO = True`). Cùng mô hình, cùng cảnh, chỉ khác công thức chọn,
+nên so **từng cảnh**: `mo_hinh_ts` − `mo_hinh_lam1`. Đây là lần **duy nhất** bộ trọng số gặp navtest (dò trên val của navtrain).
+Khoảng tin cậy nằm hẳn trên 0 thì giữ bộ trọng số này làm kết quả chính.""")
+d.code(r'''
+for run in RUNS:
+    if not os.path.exists(f"/tmp/ket_qua/{run}/mo_hinh_ts.csv"):
+        print(f"{run}: chưa có mo_hinh_ts (chạy notebook 09, rồi notebook 03 với TRONG_SO = True)")
+        continue
+    pr = np.load(f"/tmp/pred_{run}.npz", allow_pickle=False)
+    tok = pr["token"].tolist()
+    A = doc_csv(f"/tmp/ket_qua/{run}/mo_hinh_ts.csv", tok)
+    B = doc_csv(f"/tmp/ket_qua/{run}/mo_hinh_lam1.csv", tok)
+    d = A[:, 4] - B[:, 4]
+    lo, hi = ci(d)
+    doi = np.abs(pr["mo_hinh_ts"] - pr["mo_hinh_lam1"]).max((1, 2)) > 1e-3
+    print(f"== {run}: đã dò {100 * A[:, 4].mean():.1f} − mặc định {100 * B[:, 4].mean():.1f} = {100 * d.mean():+.2f} (95 %: {lo:+.2f} … {hi:+.2f})")
+    print(f"   đổi lựa chọn ở {doi.mean():.1%} cảnh | NC {100 * (A[:, 0] - B[:, 0]).mean():+.2f}, DAC {100 * (A[:, 1] - B[:, 1]).mean():+.2f}, "
+          f"TTC {100 * (A[:, 2] - B[:, 2]).mean():+.2f}, EP {100 * (A[:, 3] - B[:, 3]).mean():+.2f}")
+    print(f"   cảnh đâm (NC < 1): {(B[:, 0] < 1).sum()} → {(A[:, 0] < 1).sum()} | trong các cảnh đổi: {(d[doi] > 0.01).sum()} tốt hơn, "
+          f"{(d[doi] < -0.01).sum()} kém hơn")
+    print(f"   {'tình huống':40s} {'cảnh':>6s} {'mặc định':>9s} {'đã dò':>6s}   chênh   95 %             NC chênh")
+    for ten, mk in nhom_tinh_huong(pr).items():
+        lo, hi = ci(d[mk])
+        print(f"   {ten:40s} {mk.sum():6d} {100 * B[mk, 4].mean():9.1f} {100 * A[mk, 4].mean():6.1f} {100 * d[mk].mean():+7.2f}  "
+              f"[{lo:+.1f}, {hi:+.1f}]  {100 * (A[mk, 0] - B[mk, 0]).mean():+6.2f}")
 ''')
 d.save("04_cham_diem_navsim.ipynb", gpu=False)
 
@@ -1298,6 +1343,7 @@ FEAT_VER = "{FEAT_VER}"
 RUN = "f3_v1"                     # 1 cam: "f0_v1" (cam đọc từ checkpoint)
 CKPT = "best.pt"
 LAMS = [0.0, 1.0, 2.0]
+TRONG_SO = True                   # thêm phương án mo_hinh_ts: công thức chọn đã dò ở notebook 09 (bỏ qua nếu chưa chạy 09)
 SPLIT = "warmup_two_stage"        # sau này: "navhard_two_stage" (cần tải ≈ 38 GB ảnh, notebook riêng)
 KIEM_TRA_MA_HOA = True            # mã hoá lại vài ảnh cảnh thật, so với đặc trưng đã lưu (phải gần như trùng)
 NAVSIM_GIT = "{NAVSIM_GIT}"
@@ -1571,6 +1617,15 @@ P = predict(model, FR, RT, RTM, EGO, LAMS, dev=dev, log_every=0, ok=OK)
 KQ = {"token": TOK, "stage": STAGE, "van_toc_khong_doi": constant_velocity(EGO)}
 for l in LAMS:
     KQ[f"mo_hinh_lam{l:g}"] = P[f"lam{l:g}"]
+if TRONG_SO:
+    from wmad.predict import dung_trong_so
+    if rclone("copyto", f"gdrive:navsim_eval/chon_trong_so/{RUN}/trong_so_chon.json", "/tmp/trong_so_chon.json").returncode == 0:
+        TS = json.load(open("/tmp/trong_so_chon.json"))
+        print("trọng số của notebook 09:", TS["trong_so"], "|", TS["ket_luan"])
+        with dung_trong_so(model, TS["trong_so"]) as lam_ts:
+            KQ["mo_hinh_ts"] = predict(model, FR, RT, RTM, EGO, (lam_ts,), dev=dev, log_every=0, ok=OK)[f"lam{lam_ts:g}"]
+    else:
+        print("chưa có trong_so_chon.json của", RUN, "→ bỏ mo_hinh_ts")
 GT = DV["nguoi_lai"]
 for k in [k for k in KQ if k not in ("token", "stage")]:
     print(f"  {k:18s} L2 giai đoạn 1:", {kk: round(vv, 2) for kk, vv in l2_report(KQ[k][m1], GT[m1]).items()})
@@ -2419,3 +2474,326 @@ for p in sorted(glob.glob(f"{OUT}/v1_*.png"))[::SO_CANH_MOI_NHOM] + sorted(glob.
 display(Video(f"{OUT}/so_sanh_{RUN_A}_{RUN_B}.mp4", embed=True, width=1200))
 """)
 h.save("08_so_sanh_1cam_3cam.ipynb", gpu=False)
+
+
+# ============================================================================= 09
+k = NB()
+k.md(rf"""
+# 09. Dò trọng số chọn quỹ đạo (Kaggle, GPU T4), không train lại
+
+Mô hình chọn 1 trong 256 quỹ đạo vocab theo công thức (`wmad/model.py`, mục 7.4 của sổ tay):
+
+```
+Score = w_im·log p_im + w_NC·log NC + w_DAC·log DAC + w_TTC·log TTC + w_EP·log EP + w_C·log C     (⑦ chấm 256 quỹ đạo)
+top-k theo Score  →  Final = Score + λ·log ŝ  (⑥ chấm lại)  →  argmax
+```
+
+Hiện **mọi trọng số = 1, λ = 1, k = 16**: giá trị mặc định, chưa từng dò. Notebook 08 cho thấy va chạm là lỗi lớn thứ hai
+(407 cảnh navtest, mất 3.4 điểm) và 3 cam không đổi được nó. Câu hỏi ở đây: mô hình đã **biết** quỹ đạo nguy hiểm
+(NC đoán thấp) nhưng công thức chọn chưa coi trọng, hay mô hình **không biết**?
+
+| Bước | Làm gì | Ra |
+|---|---|---|
+| Ô 7 | chạy `best.pt` **một lần** trên tập val của navtrain (≈ 2 700 cảnh, mô hình chưa thấy khi train); ⑥ chấm **cả 256** quỹ đạo, không chỉ top-16 | điểm của mọi quỹ đạo + nhãn PDM xấp xỉ của mọi quỹ đạo |
+| Ô 8 | chẩn đoán: ⑦/⑥ phân biệt quỹ đạo an toàn tốt đến đâu, cảnh đâm là do đoán sai hay do công thức | AUC, trần PDMS khi chọn lại trong top-16 |
+| Ô 9 | dò từng trọng số trên lưới (numpy, vài giây), **kiểm định chéo theo log** để biết mức tăng thật | bộ trọng số + mức tăng ngoài mẫu, khoảng tin cậy 95 % |
+| Ô 10–12 | độ nhạy từng trọng số, theo tình huống, vài cảnh đổi lựa chọn | hình |
+| Ô 13 | ghi `trong_so_chon.json` lên Drive | dùng ở notebook 03 / 06 |
+
+**Vì sao dò trên val chứ không dò trên navtest:** chọn trọng số theo chính tập test thì điểm test đẹp giả (xem đề trước khi thi).
+Dò trên val của navtrain, rồi chấm navtest **một lần** với bộ đã chọn (notebook 03 → 04).
+
+**Vì sao cần kiểm định chéo:** dò trên 2 700 cảnh rồi báo điểm trên chính 2 700 cảnh đó luôn lạc quan.
+Chia val thành `SO_PHAN` phần **theo log**; mỗi lần dò trên các phần còn lại và chọn trên phần để riêng. Mức tăng ngoài mẫu
+mới là mức tăng đáng tin. Khoảng tin cậy nằm hẳn trên 0 thì mới nên dùng.
+
+**Lưu ý:** PDMS ở đây là PDMS **xấp xỉ** (nhãn tự tính ở notebook 01, không có đèn đỏ, xe khác không phản ứng),
+không phải bộ chấm chính thức. Con số cuối cùng là navtest ở notebook 04.
+
+**Chuẩn bị:** Accelerator **GPU T4**, Internet **On**, secret `RCLONE_CONF`. Khoảng 20–30 phút
+(tải ≈ 14 GB dữ liệu navtrain 3 cam giống notebook 02, chạy mô hình ≈ 5 phút, dò ≈ 1 phút).
+Ra: `/kaggle/working/chon_trong_so/` và `gdrive:navsim_eval/chon_trong_so/<RUN>/`.
+""")
+k.md("## Ô 1. Cấu hình")
+k.code(rf'''
+import os, re, sys, json, time, shutil, zipfile, subprocess
+import numpy as np
+
+REPO = "{REPO}"
+FEAT_VER = "{FEAT_VER}"
+RUN = "f3_v1"                     # lần train cần dò (gdrive:navsim_ckpt/<RUN>); 1 cam: "f0_v1"
+CKPT = "best.pt"
+DATA = f"gdrive:navsim_scene/{{FEAT_VER}}/navtrain_50000"   # thư mục dữ liệu notebook 01 (giống notebook 02)
+SO_PHAN = 4                       # kiểm định chéo: chia val thành 4 phần theo log
+VONG = 3                          # số vòng dò từng trọng số
+LUOI_THEM = {{}}                    # mở rộng lưới nếu Ô 9 báo "chạm biên", vd. {{"lam": [0, 1, 2, 4, 8, 12, 16]}}
+BATCH, WORKERS = 32, 4
+CHAY_THU = True                   # Ô 5: chạy thử trên dữ liệu giả trước
+
+RCLONE, CONF = "/tmp/rclone", "/tmp/rclone.conf"
+CODE, LOCAL = "/tmp/code", "/tmp/data"
+OUT = "/kaggle/working/chon_trong_so"
+DST = f"gdrive:navsim_eval/chon_trong_so/{{RUN}}"
+os.makedirs(OUT, exist_ok=True)
+''')
+k.md("## Ô 2. Cài rclone")
+k.code(RCLONE_CELL)
+k.md(CONF_MD)
+k.code(CONF_CELL)
+k.md("## Ô 4. Lấy code từ GitHub")
+k.code(REPO_CELL + r'''
+import torch
+import matplotlib.pyplot as plt
+from torch.utils.data import DataLoader
+from wmad.config import Cfg
+from wmad.data import SceneData
+from wmad.predict import load_checkpoint, dung_trong_so
+from wmad import chon_trong_so as T
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print("torch", torch.__version__, "| GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "không có (chạy CPU, chậm)")
+''')
+k.md("""## Ô 5. Chạy thử trên dữ liệu giả
+Mô hình khởi tạo ngẫu nhiên trên vài chục cảnh giả. Kiểm tra 2 điều:
+1. Chọn bằng numpy (công thức mặc định) **trùng** với `model.select` của mô hình thật.
+2. `dung_trong_so` (notebook 03 dùng để áp bộ trọng số mới) cho cùng lựa chọn với numpy.
+
+Kết quả mong đợi: dòng cuối `Chạy thử thành công.`""")
+k.code(r'''
+if CHAY_THU:
+    from wmad.fake import make_fake_root
+    from wmad.train import build_model
+    root = make_fake_root("/tmp/fake09", n=320)
+    cfg0 = Cfg(cams=("CAM_F0", "CAM_L0", "CAM_R0"))
+    m0 = build_model(cfg0, root, dev).eval()
+    ds0 = SceneData(root, cfg0, "val")
+    D0 = T.chuan_bi(T.diem_tat_ca(m0, DataLoader(ds0, 16), dev, log_every=0))
+    khop = (T.chon(D0, T.MAC_DINH) == D0["chon_goc"]).mean()
+    print(f"{len(ds0)} cảnh giả | numpy trùng model.select: {khop:.1%}")
+    assert khop >= 0.95, "numpy chọn khác mô hình: kiểm tra lại wmad/chon_trong_so.py"
+    ts0 = {**T.MAC_DINH, "w_NC": 4.0, "w_EP": 0.5, "lam": 2.0, "top_k": 8}
+    chon_m = []
+    with dung_trong_so(m0, ts0) as lam0:
+        for b in DataLoader(ds0, 16):
+            with torch.no_grad(), torch.autocast(dev.type, dtype=torch.float16, enabled=dev.type == "cuda"):
+                res = m0.infer(b["img"].to(dev), b["ego"].to(dev))
+            chon_m.append(m0.select(res, lam0)[0].cpu().numpy())
+    khop2 = (np.concatenate(chon_m) == T.chon(D0, ts0)).mean()
+    print(f"bộ trọng số thử {ts0} | dung_trong_so trùng numpy: {khop2:.1%} | trả lại mặc định: {m0.cfg.top_k == 16 and m0.cfg.lam == 1.0}")
+    assert khop2 >= 0.95 and m0.cfg.top_k == 16
+    ts, f, _ = T.do_tim(D0, vong=1)
+    print(f"dò thử: PDMS {100 * T.danh_gia(D0, T.chon(D0, T.MAC_DINH))['PDMS']:.1f} → {100 * f:.1f}")
+    del m0, D0
+    print("Chạy thử thành công.")
+''')
+k.md("""## Ô 6. Tải checkpoint + dữ liệu navtrain về đĩa Kaggle
+Cam lấy từ checkpoint. Giống notebook 02: 3 cam ≈ 14 GB (chỉ dùng các cảnh val nhưng file đặc trưng là một khối).""")
+k.code(r'''
+t = time.time()
+assert rclone("copyto", f"gdrive:navsim_ckpt/{RUN}/{CKPT}", "/tmp/ckpt.pt").returncode == 0, "không tải được checkpoint"
+rclone("copyto", f"gdrive:navsim_ckpt/{RUN}/history.json", "/tmp/history.json")
+CAMS = list(torch.load("/tmp/ckpt.pt", map_location="cpu", weights_only=False)["cfg"]["cams"])
+can = ["index.npz", "meta.json", "labels.npy", "label_mask.npy", "bev.npy", "bev_mask.npy"]
+can += [f"frames_{c}.npy" for c in CAMS] + [f"frames_ok_{c}.npy" for c in CAMS]
+os.makedirs(LOCAL, exist_ok=True)
+ls = {x["Path"]: x["Size"] for x in json.loads(rclone("lsjson", DATA, "--files-only").stdout or "[]")}
+can_tai = sum(ls.get(f, 0) for f in can if not os.path.exists(f"{LOCAL}/{f}"))
+trong = shutil.disk_usage(LOCAL).free
+print(f"{RUN}/{CKPT} dùng cam {CAMS} | cần tải {can_tai / 1e9:.1f} GB | đĩa còn trống {trong / 1e9:.1f} GB")
+assert can_tai < trong - 2e9, "không đủ chỗ trên đĩa Kaggle"
+r = rclone("copy", DATA, LOCAL, *sum([["--include", f] for f in can], []), "--transfers", "8", "--multi-thread-streams", "8")
+print(r.stderr[-500:] or "ok", f"| {time.time() - t:.0f} s")
+thieu = [f for f in can if not os.path.exists(f"{LOCAL}/{f}")]
+assert not thieu, f"thiếu {thieu}"
+''')
+k.md("""## Ô 7. Chạy mô hình một lần trên toàn bộ val
+⑦ chấm 256 quỹ đạo, ⑥ chấm **cả 256** (lúc chạy thật chỉ chấm top-16; ở đây cần hết vì đổi trọng số thì top-16 đổi).
+Kiểm tra:
+- numpy chọn với công thức mặc định **trùng** `model.select` (≥ 99 %; vài cảnh lệch do làm tròn fp16 là bình thường);
+- PDMS mặc định ≈ `pdms_lam1` của epoch tốt nhất trong `history.json` (notebook 02).""")
+k.code(r'''
+t = time.time()
+model, cfg, EPOCH = load_checkpoint("/tmp/ckpt.pt", dev)
+GOC = T.tu_cfg(cfg)
+ds = SceneData(LOCAL, cfg, "val")
+dl = DataLoader(ds, BATCH, num_workers=WORKERS, multiprocessing_context="fork" if WORKERS else None, pin_memory=True)
+print(f"{RUN}/{CKPT}: epoch {EPOCH}, cam {cfg.cams}, {len(ds)} cảnh val | công thức trong checkpoint: {GOC}")
+D = T.chuan_bi(T.diem_tat_ca(model, dl, dev))
+ix = np.load(f"{LOCAL}/index.npz")
+LOGS, TOK = ix["log"][D["idx"]], ix["token"][D["idx"]]
+print(f"xong trong {time.time() - t:.0f} s | {len(np.unique(LOGS))} log")
+B_GOC = T.chon(D, GOC)
+khop = (B_GOC == D["chon_goc"]).mean()
+print(f"numpy trùng model.select: {khop:.2%}")
+assert khop > 0.98, "numpy chọn khác mô hình quá nhiều"
+M_GOC = T.danh_gia(D, B_GOC)
+print("công thức mặc định:", {k: round(v, 4) for k, v in M_GOC.items()})
+if os.path.exists("/tmp/history.json"):
+    h = [x for x in json.load(open("/tmp/history.json")) if x["epoch"] == EPOCH]
+    if h:
+        print(f"history.json epoch {EPOCH}: pdms_lam1 = {h[0]['pdms_lam1']:.4f} (ở đây {M_GOC['PDMS']:.4f})")
+np.savez_compressed(f"{OUT}/diem_val.npz", token=TOK, log=LOGS, **{k: v for k, v in D.items() if k not in ("P", "P_nguoi", "log_swm")})
+''')
+k.md("""## Ô 8. Chẩn đoán: lỗi nằm ở dự đoán hay ở công thức chọn?
+- **AUC** (0.5 = đoán bừa, 1 = phân biệt hoàn hảo): đầu NC của ⑦/⑥ xếp quỹ đạo không đâm cao hơn quỹ đạo đâm tới đâu.
+- **Trần khi chọn lại trong top-16:** nếu luôn chọn đúng quỹ đạo tốt nhất **trong 16 ứng viên hiện có**. Khoảng cách giữa
+  "chọn hiện tại" và trần này là phần dò trọng số / λ có thể lấy lại (lấy hết là không thể). Trần 256 là trần của cả vocab.
+- **Cảnh chọn quỹ đạo đâm:** nếu phần lớn là "⑦ đã đoán NC < 0.5" thì mô hình **biết** mà công thức vẫn chọn → tăng `w_NC` giúp được.
+  Nếu phần lớn là "⑦ đoán NC ≥ 0.5" thì mô hình **không thấy** nguy hiểm → phải sửa bằng train/nhãn, dò trọng số không cứu được.""")
+k.code(r'''
+CD = T.chan_doan(D, GOC)
+print("AUC (nhãn an toàn vs không an toàn, mọi cảnh × 256 quỹ đạo)")
+for s, v in CD["auc"].items():
+    print(f"   {s:4s}  ⑦ {v['⑦']:.3f}   ⑥ {v['⑥']:.3f}   ({100 * v['ty_le_an_toan']:.0f} % quỹ đạo vocab an toàn)")
+print("PDMS (xấp xỉ, ×100)")
+for s, v in CD["pdms"].items():
+    print(f"   {s:34s} {100 * v:6.1f}")
+print("Cảnh mà quỹ đạo được chọn bị đâm (NC < 1)")
+for s, v in CD["cảnh chọn quỹ đạo đâm"].items():
+    txt = str(v) if isinstance(v, int) else f"{v:.3f}" if s.startswith("NC ⑦") else f"{100 * v:.1f} %"
+    print(f"   {s:52s} {txt}")
+''')
+k.md("""## Ô 9. Dò trọng số + kiểm định chéo theo log
+Dò **từng trọng số một** trên lưới (giữ `w_im = 1`: chỉ tỉ lệ giữa các trọng số mới quan trọng), lặp `VONG` vòng.
+Chỉ nhận thay đổi khi PDMS tăng > 0.01 điểm.
+
+Ba dòng cần so:
+- **mặc định**: công thức hiện tại;
+- **dò trên cả val (trong mẫu)**: lạc quan, vì dò và chấm trên cùng cảnh;
+- **kiểm định chéo (ngoài mẫu)**: mỗi cảnh được chọn bằng bộ trọng số dò trên các log **khác**. Đây là mức tăng đáng tin.
+
+**Quyết định:** dùng bộ đã dò (dò trên cả val) nếu khoảng tin cậy 95 % của mức tăng ngoài mẫu nằm hẳn trên 0.""")
+k.code(r'''
+LUOI = {**T.LUOI, **LUOI_THEM}
+t = time.time()
+PHAN = T.chia_theo_log(LOGS, SO_PHAN)
+OOF, BO = T.kiem_dinh_cheo(D, PHAN, goc=GOC, luoi=LUOI, vong=VONG)
+print(f"kiểm định chéo {SO_PHAN} phần: {time.time() - t:.0f} s")
+TEN_TS = ["w_NC", "w_DAC", "w_TTC", "w_EP", "w_C", "lam", "top_k"]
+print(f"   {'phần':>4s} {'cảnh dò':>8s} {'cảnh thử':>8s} " + "".join(f"{c:>7s}" for c in TEN_TS) + "   PDMS thử: mặc định → dò")
+for b in BO:
+    print(f"   {b['phan']:4d} {b['so_canh_do']:8d} {b['so_canh_thu']:8d} " + "".join(f"{b['trong_so'][c]:7g}" for c in TEN_TS)
+          + f"   {100 * b['pdms_thu_mac_dinh']:5.1f} → {100 * b['pdms_thu']:5.1f}")
+print("\ndò trên cả val:")
+TS, F_IN, LS = T.do_tim(D, bat_dau=GOC, luoi=LUOI, vong=VONG, in_ra=True)
+B_TS = T.chon(D, TS)
+bien = T.cham_bien(TS, LUOI)
+if bien:
+    print(f"⚠ chạm biên lưới: {bien} → thêm giá trị vào LUOI_THEM ở Ô 1 rồi chạy lại từ Ô 9")
+
+COT = ["PDMS", "NC", "DAC", "TTC", "EP", "C", "ty_le_dam", "l2_4s"]
+TEN_COT = {"ty_le_dam": "% đâm", "l2_4s": "L2 4 s"}
+print(f"\n{'':34s}" + "".join(f"{TEN_COT.get(c, c):>9s}" for c in COT))
+DONG = {"mặc định": B_GOC, "dò trên cả val (trong mẫu)": B_TS, "kiểm định chéo (ngoài mẫu)": OOF}
+for ten, b in DONG.items():
+    m = T.danh_gia(D, b)
+    print(f"{ten:34s}" + "".join(f"{100 * m[c]:9.2f}" if c != "l2_4s" else f"{m[c]:9.2f}" for c in COT))
+P_GOC = T.pdms_tung_canh(D, B_GOC)
+d_cv, d_in = T.pdms_tung_canh(D, OOF) - P_GOC, T.pdms_tung_canh(D, B_TS) - P_GOC
+lo, hi = 100 * T.ci_theo_log(d_cv, LOGS)
+lo_in, hi_in = 100 * T.ci_theo_log(d_in, LOGS)
+print(f"\nmức tăng PDMS ngoài mẫu: {100 * d_cv.mean():+.2f} điểm (95 %: {lo:+.2f} … {hi:+.2f}, bootstrap theo log)")
+print(f"mức tăng PDMS trong mẫu: {100 * d_in.mean():+.2f} điểm (95 %: {lo_in:+.2f} … {hi_in:+.2f}), lạc quan hơn thật")
+print(f"bộ trọng số đổi lựa chọn ở {(B_TS != B_GOC).mean():.1%} cảnh val")
+NEN_DUNG = bool(lo > 0)
+KET_LUAN = (f"NÊN DÙNG: tăng ngoài mẫu {100 * d_cv.mean():+.2f} [{lo:+.2f}, {hi:+.2f}]" if NEN_DUNG else
+            f"CHƯA NÊN DÙNG: tăng ngoài mẫu {100 * d_cv.mean():+.2f} [{lo:+.2f}, {hi:+.2f}] chứa 0")
+print("\n==>", KET_LUAN)
+print("bộ trọng số:", TS)
+''')
+k.md("""## Ô 10. Độ nhạy từng trọng số
+Giữ các trọng số khác ở bộ đã dò, đổi một trọng số. Đường phẳng = trọng số đó không quan trọng; đỉnh nhọn = dễ chạy theo nhiễu.
+Ô cuối: khi tăng `w_NC`, xe đâm ít đi nhưng tiến độ (EP) giảm: đó là cái giá của việc thận trọng hơn.""")
+k.code(r'''
+NHAY = T.do_nhay(D, TS, LUOI)
+fig, axs = plt.subplots(2, 4, figsize=(18, 7.5))
+for ax, (kk, ds_) in zip(axs.ravel(), NHAY.items()):
+    x = np.arange(len(ds_))
+    ax.plot(x, [100 * m["PDMS"] for _, m in ds_], "o-", color="#c0392b")
+    ax.set_xticks(x); ax.set_xticklabels([f"{v:g}" for v, _ in ds_], fontsize=8)
+    vals = [v for v, _ in ds_]
+    if GOC[kk] in vals:
+        ax.axvline(vals.index(GOC[kk]), color="#7048e8", ls="--", lw=1, label="mặc định")
+    ax.axvline(vals.index(TS[kk]), color="#1f8a5b", lw=1.5, label="đã dò")
+    ax.set_title(kk, fontsize=10); ax.grid(alpha=.3)
+axs[0, 0].set_ylabel("PDMS xấp xỉ (val)"); axs[0, 0].legend(fontsize=8)
+ax = axs.ravel()[-1]
+x = np.arange(len(NHAY["w_NC"]))
+ax.plot(x, [100 * m["ty_le_dam"] for _, m in NHAY["w_NC"]], "o-", color="#c0392b", label="% cảnh đâm")
+ax2 = ax.twinx()
+ax2.plot(x, [100 * m["EP"] for _, m in NHAY["w_NC"]], "s-", color="#1f6fb4", label="EP (tiến độ)")
+ax.set_xticks(x); ax.set_xticklabels([f"{v:g}" for v, _ in NHAY["w_NC"]], fontsize=8)
+ax.set_title("đổi w_NC: đâm ít hơn ↔ đi chậm hơn", fontsize=10); ax.set_xlabel("w_NC")
+ax.legend(loc="upper left", fontsize=8); ax2.legend(loc="upper right", fontsize=8)
+plt.tight_layout(); plt.savefig(f"{OUT}/do_nhay.png", dpi=110); plt.show()
+''')
+k.md("""## Ô 11. Theo tình huống (ngoài mẫu)
+Dùng lựa chọn của kiểm định chéo (trung thực). Nhóm giống notebook 04. Nhóm "đang chạy rồi dừng" là chỗ notebook 08 thấy
+63/77 cảnh điểm thấp là đâm xe phía trước: kỳ vọng tăng nhiều nhất ở đây nếu mô hình đã biết nguy cơ.""")
+k.code(r'''
+NHOM = T.nhom_tinh_huong(D["ego"], D["gt"])
+P_CV = T.pdms_tung_canh(D, OOF)
+r = np.arange(len(OOF))
+dam_goc, dam_cv = D["lab"][r, B_GOC, 0] < 1, D["lab"][r, OOF, 0] < 1
+print(f"   {'tình huống':40s} {'cảnh':>5s} {'người':>6s} {'mặc định':>9s} {'đã dò':>6s}  {'chênh':>6s}  {'95 %':>15s}   % đâm")
+for ten, m in NHOM.items():
+    if m.sum() < 20:
+        continue
+    lo_, hi_ = 100 * T.ci_theo_log(d_cv[m], LOGS[m])
+    print(f"   {ten:40s} {m.sum():5d} {100 * D['P_nguoi'][m].mean():6.1f} {100 * P_GOC[m].mean():9.1f} {100 * P_CV[m].mean():6.1f}  "
+          f"{100 * d_cv[m].mean():+6.2f}  [{lo_:+6.2f}, {hi_:+6.2f}]   {100 * dam_goc[m].mean():4.1f} → {100 * dam_cv[m].mean():4.1f}")
+''')
+k.md("""## Ô 12. Vài cảnh đổi lựa chọn
+Nền: BEV đáp án (xám = mặt đường, đỏ = xe, cam = người). Tím: công thức mặc định chọn. Đỏ: bộ đã dò chọn. Xanh lá: người lái.
+Hàng trên: 4 cảnh tăng điểm nhiều nhất; hàng dưới: 4 cảnh giảm điểm nhiều nhất (đổi trọng số luôn có cảnh bị thiệt).""")
+k.code(r'''
+from wmad.viz import bev_rgb
+d_ts = T.pdms_tung_canh(D, B_TS) - P_GOC
+doi = np.nonzero(B_TS != B_GOC)[0]
+print(f"{len(doi)} cảnh đổi lựa chọn: {(d_ts[doi] > 0.01).sum()} tốt hơn, {(d_ts[doi] < -0.01).sum()} kém hơn, còn lại gần như bằng")
+VOC = D["vocab"]
+def ve(ax, i):
+    j = int(D["idx"][i])
+    ax.imshow(bev_rgb(np.asarray(ds.bev[j], np.float32)), extent=(-32, 32, -32, 32))
+    for tr in VOC[::4]:
+        ax.plot(-tr[:, 1], tr[:, 0], color="#8b97a6", lw=0.3, alpha=0.3)
+    g = D["gt"][i]
+    ax.plot(-g[:, 1], g[:, 0], "o--", color="#1f8a5b", ms=2.5, lw=1.4, label=f"người lái ({D['P_nguoi'][i]:.2f})")
+    for b, mau, ten in ((B_GOC[i], "#7048e8", "mặc định"), (B_TS[i], "#c0392b", "đã dò")):
+        L = D["lab"][i, b].astype(float)
+        ax.plot(-VOC[b, :, 1], VOC[b, :, 0], "o-", color=mau, ms=2.5, lw=1.8,
+                label=f"{ten}: PDMS {D['P'][i, b]:.2f}, NC {L[0]:.0f} (⑦ đoán {float(D['p7'][i, b, 0]):.2f}), EP {L[3]:.2f}")
+    ax.add_patch(plt.Rectangle((-1.15, -1.13), 2.3, 5.18, color="#14304f"))
+    ax.set_xlim(-24, 24); ax.set_ylim(-12, 32); ax.set_xticks([]); ax.set_yticks([])
+    ax.set_title(f"{TOK[i][:10]} · v = {np.hypot(*D['ego'][i, :2]):.1f} m/s · chênh {d_ts[i]:+.2f}", fontsize=8)
+    ax.legend(loc="lower left", fontsize=6.5)
+if len(doi):
+    thu_tu = doi[np.argsort(-d_ts[doi])]
+    chon_ve = list(thu_tu[:4]) + list(thu_tu[::-1][:4])
+    fig, axs = plt.subplots(2, 4, figsize=(18, 10.5))
+    for ax, i in zip(axs.ravel(), chon_ve):
+        ve(ax, i)
+    plt.tight_layout(); plt.savefig(f"{OUT}/canh_doi_lua_chon.png", dpi=100); plt.show()
+''')
+k.md("""## Ô 13. Lưu kết quả lên Drive + bước tiếp theo
+`trong_so_chon.json` (bộ trọng số + số liệu kiểm định), `diem_val.npz` (điểm của mọi quỹ đạo, để phân tích lại không cần GPU), 2 hình.
+
+**Bước tiếp theo** (nếu Ô 9 báo NÊN DÙNG):
+1. **Notebook 03** với `TRONG_SO = True`: thêm phương án `mo_hinh_ts` vào `du_doan.npz` (các phương án cũ giữ nguyên).
+2. **Notebook 04**: chấm lại; Ô 13 so `mo_hinh_ts` với `mo_hinh_lam1` từng cảnh trên navtest. Đây là con số để báo cáo.
+3. (tuỳ chọn) **Notebook 06** với `TRONG_SO = True`: xem NAVSIM v2 có tăng theo không.""")
+k.code(r'''
+ket_qua = {"run": RUN, "ckpt": CKPT, "epoch": EPOCH, "cams": list(cfg.cams), "so_canh_val": int(len(OOF)),
+           "so_log_val": int(len(np.unique(LOGS))), "trong_so": TS, "mac_dinh": GOC, "nen_dung": NEN_DUNG, "ket_luan": KET_LUAN,
+           "pdms_xap_xi": {ten: T.danh_gia(D, b) for ten, b in DONG.items()},
+           "tang_ngoai_mau": {"tb": float(d_cv.mean()), "ci95": [float(lo) / 100, float(hi) / 100]},
+           "tang_trong_mau": {"tb": float(d_in.mean()), "ci95": [float(lo_in) / 100, float(hi_in) / 100]},
+           "kiem_dinh_cheo": BO, "so_phan": SO_PHAN, "luoi": LUOI, "cham_bien": bien, "chan_doan": CD,
+           "doi_lua_chon": float((B_TS != B_GOC).mean())}
+json.dump(ket_qua, open(f"{OUT}/trong_so_chon.json", "w"), ensure_ascii=False, indent=1,
+          default=lambda o: o.item() if hasattr(o, "item") else str(o))
+r = rclone("copy", OUT, DST)
+print("đã lưu" if r.returncode == 0 else r.stderr[-500:], DST, rclone("lsf", DST).stdout.split())
+print("\n==>", KET_LUAN)
+print("trọng số:", TS)
+''')
+k.save("09_chon_trong_so.ipynb", gpu=True)
