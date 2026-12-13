@@ -4,6 +4,7 @@ bản đồ nhìn từ trên xuống có hộp xe chạy theo từng quỹ đạ
 Chỉ cần numpy, matplotlib, PIL (cv2 nếu có để chiếu méo ảnh). Toạ độ: hệ ego lúc t (x trước, y trái).
 """
 import logging
+import warnings
 
 import numpy as np
 
@@ -69,7 +70,9 @@ def _ve_cam(ax, img, cam, loc, tieu_de, chu_thich):
         ax.text(0.5, 0.5, "không có ảnh", ha="center", va="center", transform=ax.transAxes)
         ax.set_title(tieu_de, fontsize=9)
         return
-    V.draw_camera(ax, img, cam, loc, title=tieu_de)
+    with warnings.catch_warnings():                  # camera bên không thấy quỹ đạo nào → legend rỗng
+        warnings.simplefilter("ignore")
+        V.draw_camera(ax, img, cam, loc, title=tieu_de)
     lg = ax.get_legend()
     if lg is not None and not chu_thich:
         lg.remove()
