@@ -34,6 +34,7 @@ Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
 | 5 | `notebooks/05_video_minh_hoa.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/video/*.mp4`: clip từng cảnh (ảnh camera thật + bản đồ từ trên xuống) |
 | 6 | `notebooks/06_navsim_v2_warmup.ipynb` | GPU T4 | `My Drive/navsim_eval/warmup_two_stage/<RUN>/`: EPDMS **chính thức** của navsim v2.2 (hai giai đoạn, cảnh tổng hợp 3DGS) |
 | 7 | `notebooks/07_minh_hoa_v1_v2.ipynb` | CPU | `My Drive/navsim_eval/warmup_two_stage/<RUN>/minh_hoa/`: hình so sánh v1 / v2 GĐ1 / GĐ2, điểm theo độ lệch xuất phát, video cảnh gốc → cảnh GĐ2 |
+| 8 | `notebooks/08_so_sanh_1cam_3cam.ipynb` | CPU | `My Drive/navsim_eval/so_sanh/<RUN_A>_vs_<RUN_B>/`: so từng cảnh hai lần train (v1 + v2 GĐ2, khoảng tin cậy), nguyên nhân lỗi còn lại → hướng sửa, video 3 cam + bản đồ + bảng điểm |
 
 Các notebook đều cần secret `RCLONE_CONF`, tức file cấu hình rclone đã dùng để tải dữ liệu lên Drive. Notebook tự `git clone` repo này.
 
@@ -49,6 +50,10 @@ tính (`navsim_eval/v2_score.py`). Cảnh tổng hợp không có quỹ đạo n
 
 **Minh hoạ v1 + v2 (bước 7).** Notebook 07 không chấm lại: đọc kết quả của 04, 05, 06, đọc cảnh tổng hợp bằng
 `prep/v2_viz.py` (không cần navsim), tính độ lệch của từng điểm xuất phát GĐ2 so với người lái thật và tim làn, rồi vẽ hình + video.
+
+**So sánh hai lần train (bước 8).** Notebook 08 đọc kết quả 03, 04, 06 của `RUN_A` (mặc định `f0_v1`, 1 cam) và `RUN_B`
+(`f3_v1`, 3 cam): chênh từng cảnh theo tình huống có khoảng tin cậy, nguyên nhân các cảnh điểm thấp (Ô 8 xếp loại lỗi theo số điểm
+mất kèm hướng sửa), và video từng cảnh: ảnh L0, F0, R0 có chiếu quỹ đạo của hai mô hình, bản đồ, bảng điểm.
 
 **3 cam (mặc định từ 2026-12-13):** notebook 01 và 02 mặc định 3 cam (F0, L0, R0), lần train `f3_v1` khởi tạo từ `f0_v1/best.pt`.
 1. Notebook 01: thư mục trên Drive đã có cảnh + nhãn nên chỉ gom thêm `frames_CAM_L0.npy`, `frames_CAM_R0.npy` (≈ 4.5 GB mỗi cam).
@@ -88,9 +93,10 @@ wmad/   config.py  model.py (②③④⑤⑦⑥⑧)  losses.py  data.py  train.p
 prep/   meta.py (pickle an toàn, cảnh 14 khung)  labels.py (nhãn PDM xấp xỉ, BEV, k-means)  scene_viz.py (vẽ cảnh, video)
         dino.py (mã hoá ảnh DINOv3 giống notebook mã hoá, cho ảnh chưa có đặc trưng)
         v2_viz.py (đọc cảnh tổng hợp navsim v2 không cần navsim, hình + video so sánh v1 / v2)
+        compare_viz.py (so hai lần train: 3 ảnh camera + bản đồ + bảng điểm, hình chênh lệch theo tình huống)
         drivable.py (bản đồ nuPlan)  build.py (ghép cảnh, bảng khung)
 wmad/predict.py  chạy mô hình trên cảnh không nhãn (navtest), mốc vận tốc không đổi
 navsim_eval/  metric_cache.py  score.py   (navsim v1.1)   v2_dump.py  v2_score.py   (navsim v2.2)   — chạy trong môi trường navsim, Python 3.9
 tests/  test_prep.py  smoke_model.py
-notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup, 07_minh_hoa_v1_v2
+notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup, 07_minh_hoa_v1_v2, 08_so_sanh_1cam_3cam
 ```

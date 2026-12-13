@@ -1,4 +1,5 @@
-"""Sinh 7 notebook Kaggle: 01 chuẩn bị dữ liệu, 02 train, 03 dự đoán navtest, 04 chấm navsim v1, 05 video, 06 chấm navsim v2, 07 minh hoạ v1 + v2.
+"""Sinh 8 notebook Kaggle: 01 chuẩn bị dữ liệu, 02 train, 03 dự đoán navtest, 04 chấm navsim v1, 05 video, 06 chấm navsim v2,
+07 minh hoạ v1 + v2, 08 so sánh hai lần train (1 cam / 3 cam) bằng số liệu + video.
 
 Chạy:  python3 notebooks/make_notebooks.py     (kiểm tra cú pháp từng ô code)
 Sửa nội dung ô thì sửa ở đây rồi chạy lại, không sửa tay file .ipynb.
@@ -1974,3 +1975,447 @@ for p in sorted(glob.glob(f"{OUT}/v2_*_gd*.png"))[:6]:
 display(Video(f"{OUT}/tong_hop_v1_v2.mp4", embed=True, width=1100))
 ''')
 g.save("07_minh_hoa_v1_v2.ipynb", gpu=False)
+
+
+# ============================================================================= 08
+h = NB()
+h.md(rf"""
+# 08. So sánh hai lần train trên cùng cảnh: 1 cam (`f0_v1`) và 3 cam (`f3_v1`) (Kaggle, CPU)
+
+Notebook này **không chấm lại gì**: đọc kết quả đã có của notebook 03 + 04 (NAVSIM v1, navtest) và 06 (NAVSIM v2, warmup)
+cho **cả hai** lần train, rồi trả lời 3 câu:
+
+1. **3 cam có thật sự tốt hơn không, tốt hơn ở đâu?** So từng cảnh một (cùng cảnh, cùng bộ chấm), có khoảng tin cậy 95 %.
+2. **Lỗi còn lại là loại gì?** Đếm nguyên nhân của các cảnh điểm thấp (va chạm, ra khỏi đường, quá gần, quá chậm,
+   giữ làn, vượt đèn đỏ). Mỗi loại lỗi chỉ về một hướng sửa khác nhau (Ô 8).
+3. **Nhìn tận mắt:** video dựng lại từng cảnh: **3 ảnh camera** (trái trước, trước, phải trước) có chiếu quỹ đạo,
+   **bản đồ nhìn từ trên xuống** có hộp xe chạy theo quỹ đạo của từng mô hình, **bảng điểm** từng tiêu chí.
+
+| Màu | Ý nghĩa |
+|---|---|
+| **hộp đỏ đặc** | 3 cam (`RUN_B`), λ = 1 |
+| **khung tím nét đứt** | 1 cam (`RUN_A`), λ = 1 |
+| **khung xanh lá nét đứt** | người lái thật |
+
+| Video | Chọn cảnh |
+|---|---|
+| `v1_3cam_sua` | navtest: 1 cam ≤ 0.2 điểm, 3 cam ≥ 0.8 (camera bên sửa được lỗi) |
+| `v1_3cam_hong` | navtest: 1 cam ≥ 0.8, 3 cam ≤ 0.2 (3 cam làm hỏng) |
+| `v1_ca_hai_sai` | navtest: cả hai ≤ 0.2 trong khi người lái ≥ 0.9 (lỗi chưa sửa được) |
+| `v2_tot_hon`, `v2_kem_hon` | v2 GĐ2 (xe bị đặt lệch, ảnh dựng nhân tạo): chênh EPDMS lớn nhất mỗi chiều |
+| `v2_ca_hai_sai`, `v2_vuot_den_do` | v2 GĐ2: cả hai 0 điểm; 3 cam vượt đèn đỏ (TLC = 0) |
+
+Trong mỗi nhóm v1, cảnh được chọn xoay vòng theo **nguyên nhân lỗi** để thấy đủ loại.
+Đây là **phát lại 4 s** với bộ chấm chính thức, không phải mô phỏng vòng kín.
+
+**Chuẩn bị:** Accelerator **None (CPU)**, Internet **On**, secret `RCLONE_CONF`. Đã chạy notebook 03, 04, 06 cho **cả hai** lần train.
+Khoảng 40–60 phút (đọc `SO_GOI_ANH` gói ảnh `test_camera` ≈ 4 GB mỗi gói trên Drive, tải gói warmup 1.16 GB từ HuggingFace).
+Ra: `/kaggle/working/so_sanh/` (tab Output) và `gdrive:navsim_eval/so_sanh/<RUN_A>_vs_<RUN_B>/`.
+""")
+h.md("## Ô 1. Cấu hình")
+h.code(rf"""
+import os, re, io, sys, json, time, glob, shutil, zipfile, tarfile, subprocess, csv
+import numpy as np
+
+REPO = "{REPO}"
+FEAT_VER = "{FEAT_VER}"
+RUN_A, TEN_A = "f0_v1", "1 cam"     # lần train so sánh (cũ)
+RUN_B, TEN_B = "f3_v1", "3 cam"     # lần train mới
+SPLIT = "warmup_two_stage"
+SO_CANH_MOI_NHOM = 3              # v1: số cảnh mỗi nhóm (3 nhóm)
+SO_CANH_V2_MOI_NHOM = 2           # v2 GĐ2: số cảnh mỗi nhóm (4 nhóm)
+SO_GOI_ANH = 3                    # số gói test_camera (≈ 4 GB) đọc để lấy ảnh thật 3 cam cho v1
+FPS = 10
+SRC_RAW = "gdrive:navsim_raw"
+SRC_FEAT = f"gdrive:navsim_feat/{{FEAT_VER}}"
+EVAL_V1 = "gdrive:navsim_eval/navtest"
+EVAL_V2 = f"gdrive:navsim_eval/{{SPLIT}}"
+DST = f"gdrive:navsim_eval/so_sanh/{{RUN_A}}_vs_{{RUN_B}}"
+NAVTEST_YAML = ("https://raw.githubusercontent.com/autonomousvision/navsim/v1.1/navsim/planning/script/config/"
+                "common/train_test_split/scene_filter/navtest.yaml")
+HF_URL = f"https://huggingface.co/datasets/OpenDriveLab/OpenScene/resolve/main/navsim-v2/navsim_v2.2_{{SPLIT}}.tar.gz"
+RCLONE, CONF = "/tmp/rclone", "/tmp/rclone.conf"
+CODE = "/tmp/code"
+WORK = "/tmp/so_sanh"
+DATA_ROOT = "/tmp/openscene"
+SPLIT_DIR = f"{{DATA_ROOT}}/{{SPLIT}}"
+META_DIR = f"{{WORK}}/meta"
+ANH = f"{{WORK}}/anh"
+MAPS_ROOT = "/tmp/maps/nuplan-maps-v1.0"
+OUT = "/kaggle/working/so_sanh" if os.path.isdir("/kaggle/working") else f"{{WORK}}/out"
+N_WORKER = os.cpu_count() or 4
+for d in (WORK, ANH, OUT, DATA_ROOT):
+    os.makedirs(d, exist_ok=True)
+print("CPU:", N_WORKER, "| so sánh:", RUN_A, "→", RUN_B, "| ffmpeg:", shutil.which("ffmpeg") or "không có (dùng OpenCV)", "| ra:", OUT)
+""")
+h.md("## Ô 2. Cài rclone")
+h.code(RCLONE_CELL)
+h.md(CONF_MD)
+h.code(CONF_CELL)
+h.md("## Ô 4. Lấy code từ GitHub")
+h.code(REPO_CELL + r"""
+from prep import build, meta
+from prep import scene_viz as V
+from prep import v2_viz as W
+from prep import compare_viz as S
+from IPython.display import Image as IImage, Video, display
+""" + TRICH_META_FN)
+h.md("""## Ô 5. Kết quả NAVSIM v1 (navtest) của hai lần train
+Cần `du_doan.npz` (notebook 03) và `ket_qua/*.csv` (notebook 04) của cả `RUN_A` và `RUN_B`. Ghép theo token cảnh.""")
+h.code(r"""
+for run in (RUN_A, RUN_B):
+    for f in ("du_doan.npz", "ket_qua/nguoi_lai.csv", "ket_qua/mo_hinh_lam1.csv"):
+        assert rclone("copyto", f"{EVAL_V1}/{run}/{f}", f"{WORK}/v1/{run}/{f}").returncode == 0, \
+            f"thiếu {EVAL_V1}/{run}/{f}: chạy notebook 03 rồi 04 cho {run}"
+PA = np.load(f"{WORK}/v1/{RUN_A}/du_doan.npz", allow_pickle=False)
+PB = np.load(f"{WORK}/v1/{RUN_B}/du_doan.npz", allow_pickle=False)
+IA = {t: i for i, t in enumerate(PA["token"].tolist())}
+IB = {t: i for i, t in enumerate(PB["token"].tolist())}
+DA = W.doc_v1(f"{WORK}/v1/{RUN_A}/ket_qua/mo_hinh_lam1.csv")
+DB = W.doc_v1(f"{WORK}/v1/{RUN_B}/ket_qua/mo_hinh_lam1.csv")
+DH = W.doc_v1(f"{WORK}/v1/{RUN_B}/ket_qua/nguoi_lai.csv")
+TOK = [t for t in PB["token"].tolist() if t in IA and t in DA and t in DB and t in DH]
+COT = ["NC", "DAC", "TTC", "EP", "score"]
+mang = lambda D: np.array([[D[t].get(c, np.nan) for c in COT] for t in TOK])
+A, B, H = mang(DA), mang(DB), mang(DH)
+ia, ib = [IA[t] for t in TOK], [IB[t] for t in TOK]
+TRAJ_A, TRAJ_B = PA["mo_hinh_lam1"][ia], PB["mo_hinh_lam1"][ib]
+GT = PB["nguoi_lai"][ib]
+V0 = PB["van_toc_khong_doi"][ib][:, 0, 0] / 0.5
+print(f"{len(TOK)} cảnh chung | PDMS λ1: {TEN_A} {100 * A[:, 4].mean():.1f} · {TEN_B} {100 * B[:, 4].mean():.1f} · "
+      f"người lái {100 * H[:, 4].mean():.1f}")
+""")
+h.md("""## Ô 6. v1: 3 cam tốt hơn ở đâu, lỗi nào được sửa
+- **Chênh từng cảnh** theo tình huống, khoảng tin cậy 95 % (bootstrap 2 000 lần). Khoảng nằm hẳn trên 0 → cải thiện thật.
+- **Chuyển trạng thái:** số cảnh 1 cam xấu (≤ 0.2) → 3 cam tốt (≥ 0.8) và ngược lại.
+- **Nguyên nhân** của các cảnh điểm thấp (< 0.5), xếp theo ưu tiên: va chạm → ra khỏi đường → quá gần → quá chậm.""")
+h.code(r"""
+X, Y = GT[:, -1, 0], GT[:, -1, 1]
+NHOM = {"đang chạy rồi dừng (v > 3 m/s, đi < 8 m)": (V0 > 3) & (X < 8), "xuất phát (v < 0.5, đi > 4 m)": (V0 < .5) & (X > 4),
+        "chậm (0.5–5 m/s)": (V0 >= .5) & (V0 < 5), "vừa (5–10 m/s)": (V0 >= 5) & (V0 < 10), "nhanh (> 10 m/s)": V0 >= 10,
+        "đi thẳng (|y| < 1 m)": np.abs(Y) < 1, "rẽ nhẹ (1–5 m)": (np.abs(Y) >= 1) & (np.abs(Y) < 5),
+        "rẽ trái gắt (y > 5 m)": Y > 5, "rẽ phải gắt (y < −5 m)": Y < -5, "TẤT CẢ": np.ones(len(TOK), bool)}
+D = B[:, 4] - A[:, 4]
+print(f"{'tình huống':40s} {'cảnh':>6s} {TEN_A:>7s} {TEN_B:>7s}   chênh   95 %            NC     DAC     TTC      EP")
+for ten, m in NHOM.items():
+    lo, hi = S.ci(D[m])
+    dd = (B[m] - A[m]).mean(0) * 100
+    print(f"{ten:40s} {m.sum():6d} {100 * A[m, 4].mean():7.1f} {100 * B[m, 4].mean():7.1f} {100 * D[m].mean():+7.2f}  "
+          f"[{100 * lo:+.1f}, {100 * hi:+.1f}]  {dd[0]:+6.2f}  {dd[1]:+6.2f}  {dd[2]:+6.2f}  {dd[3]:+6.2f}")
+xau = lambda M: M[:, 4] <= 0.2
+tot = lambda M: M[:, 4] >= 0.8
+print(f"\n{TEN_A} xấu → {TEN_B} tốt: {(xau(A) & tot(B)).sum()} cảnh | {TEN_A} tốt → {TEN_B} xấu: {(tot(A) & xau(B)).sum()} cảnh | "
+      f"cả hai xấu (người lái ≥ 0.9): {(xau(A) & xau(B) & (H[:, 4] >= 0.9)).sum()} cảnh")
+NN_A, NN_B = S.nguyen_nhan_v1(A), S.nguyen_nhan_v1(B)
+print(f"\nnguyên nhân các cảnh PDMS < 0.5:   {TEN_A:>8s} {TEN_B:>8s}")
+for i, ten in enumerate(S.NGUYEN_NHAN_V1):
+    a, b = ((A[:, 4] < .5) & (NN_A == i)).sum(), ((B[:, 4] < .5) & (NN_B == i)).sum()
+    print(f"   {ten:30s} {a:8d} {b:8d}  ({b - a:+d})")
+S.hinh_so_sanh_v1(NHOM, D, A, B, TEN_A, TEN_B, f"{OUT}/so_sanh_v1.png")
+display(IImage(f"{OUT}/so_sanh_v1.png", width=1200))
+""")
+h.md("""## Ô 7. v2 (warmup): GĐ1 cảnh thật và GĐ2 xe bị đặt lệch
+GĐ1 chỉ có vài chục cảnh nên dao động lớn; GĐ2 (vài trăm cảnh tổng hợp) đáng tin hơn. So từng cảnh GĐ2 (trung bình đều,
+không trọng số) với khoảng tin cậy, và tỉ lệ cảnh bị 0 ở từng tiêu chí.""")
+h.code(r"""
+for run in (RUN_A, RUN_B):
+    for f in ("mo_hinh_lam1.csv", "du_doan_v2.npz") + (("dau_vao.npz",) if run == RUN_B else ()):
+        assert rclone("copyto", f"{EVAL_V2}/{run}/{f}", f"{WORK}/v2/{run}/{f}").returncode == 0, \
+            f"thiếu {EVAL_V2}/{run}/{f}: chạy notebook 06 cho {run}"
+G1A, G2A, TA = W.doc_v2(f"{WORK}/v2/{RUN_A}/mo_hinh_lam1.csv")
+G1B, G2B, TB = W.doc_v2(f"{WORK}/v2/{RUN_B}/mo_hinh_lam1.csv")
+P2A = np.load(f"{WORK}/v2/{RUN_A}/du_doan_v2.npz", allow_pickle=False)
+P2B = np.load(f"{WORK}/v2/{RUN_B}/du_doan_v2.npz", allow_pickle=False)
+I2A = {t: i for i, t in enumerate(P2A["token"].tolist())}
+I2B = {t: i for i, t in enumerate(P2B["token"].tolist())}
+print(f"{'':12s} {'EPDMS':>7s} {'GĐ1':>7s} {'GĐ2':>7s}")
+for ten, T in ((TEN_A, TA), (TEN_B, TB)):
+    print(f"{ten:12s} {100 * T['combined']:7.1f} {100 * T['stage_one']:7.1f} {100 * T['stage_two']:7.1f}")
+COT2 = ["NC", "DAC", "DDC", "TLC", "LK", "TTC", "EP", "score"]
+for g, GA, GB in (("GĐ1", G1A, G1B), ("GĐ2", G2A, G2B)):
+    tk = sorted(set(GA) & set(GB))
+    d = np.array([GB[t]["score"] - GA[t]["score"] for t in tk])
+    lo, hi = S.ci(d)
+    print(f"\n{g}: {len(tk)} cảnh | EPDMS trung bình đều {TEN_A} {100 * np.mean([GA[t]['score'] for t in tk]):.1f} → "
+          f"{TEN_B} {100 * np.mean([GB[t]['score'] for t in tk]):.1f} | chênh {100 * d.mean():+.1f} (95 %: {100 * lo:+.1f} … {100 * hi:+.1f})")
+    print("   tiêu chí   " + "".join(f"{k:>7s}" for k in COT2[:-1]))
+    for ten, G in ((TEN_A, GA), (TEN_B, GB)):
+        print(f"   % bị 0 {ten:5s}" + "".join(f"{100 * np.mean([G[t].get(k, 1) == 0 for t in tk]):7.1f}" for k in COT2[:-1]))
+T2 = sorted(set(G2A) & set(G2B))
+for ten, G in ((TEN_B, G2B), (TEN_A, G2A)):
+    ds = [t for t in T2 if G[t].get("TLC", 1) == 0]
+    print(f"GĐ2 {ten} vượt đèn đỏ (TLC = 0): {len(ds)} cảnh", ds[:12], "…" if len(ds) > 12 else "")
+S.hinh_so_sanh_v2(G2A, G2B, TEN_A, TEN_B, f"{OUT}/so_sanh_v2.png")
+display(IImage(f"{OUT}/so_sanh_v2.png", width=1200))
+""")
+h.md("""## Ô 8. Chẩn đoán: lỗi còn lại của `RUN_B` chỉ về hướng sửa nào
+Mỗi loại lỗi có cách sửa riêng. Bảng xếp theo **số cảnh bị ảnh hưởng**, nên dòng trên cùng là chỗ đáng làm trước.
+(Cột "đổi so với RUN_A" cho biết loại lỗi nào thêm cam đã giúp được; loại nào không đổi thì thêm cam nữa cũng khó giúp.)""")
+h.code(r"""
+HUONG_V1 = {
+    "va chạm (NC = 0)": "chọn quỹ đạo: tăng trọng số NC, TTC trong Score; ⑥ dự đoán xe khác tốt hơn; nhãn NC đúng hơn",
+    "ra khỏi đường (DAC = 0)": "nhìn đường: camera bên / độ phân giải cao hơn / đầu BEV; nhãn DAC; vocab có quỹ đạo rẽ gắt",
+    "quá gần xe khác (TTC = 0)": "phanh sớm hơn: trọng số TTC; nhóm 'đang chạy rồi dừng'; đặc trưng vận tốc xe trước",
+    "đi quá chậm (EP < 0.5)": "quá thận trọng: giảm trọng số an toàn hoặc tăng EP trong Score",
+    "điểm thấp khác": "xem video từng cảnh",
+}
+HUONG_V2 = {
+    "NC": "như v1: trọng số NC/TTC, ⑥", "DAC": "nhìn mép đường khi bị lệch: camera bên (đã giúp), tăng cường dữ liệu lệch",
+    "DDC": "đi ngược chiều: nhãn hướng làn, dữ liệu lệch", "TLC": "đèn đỏ: nhãn PDM v1 KHÔNG có tiêu chí đèn → thêm đầu/nhãn TLC",
+    "LK": "giữ làn: train chưa từng thấy xe lệch rồi lái về → tăng cường dữ liệu (dịch ngang xe + nhãn lái về tim làn)",
+    "TTC": "như v1: phanh sớm, trọng số TTC",
+}
+thap_a, thap_b = A[:, 4] < .5, B[:, 4] < .5
+hang = []
+for i, ten in enumerate(S.NGUYEN_NHAN_V1):
+    a, b = (thap_a & (NN_A == i)).sum(), (thap_b & (NN_B == i)).sum()
+    mat = (thap_b & (NN_B == i))
+    mat_diem = (1 - B[mat, 4]).sum() / len(TOK) * 100       # PDMS trung bình (×100) mất vì nhóm lỗi này
+    hang.append((mat_diem, f"v1 · {ten}", b, b - a, HUONG_V1[ten]))
+for k, y in S.V2_LOI:
+    a = np.sum([G2A[t].get(k, 1) == 0 for t in T2]); b = np.sum([G2B[t].get(k, 1) == 0 for t in T2])
+    hang.append((np.nan, f"v2 GĐ2 · {k} ({y})", b, b - a, HUONG_V2[k]))
+print(f"{'loại lỗi':42s} {'số cảnh':>8s} {'đổi so với ' + RUN_A:>18s} {'PDMS mất':>9s}   hướng sửa")
+for mat_diem, ten, b, dd, huong in sorted(hang, key=lambda z: (z[1][:2] != "v1", -(z[0] if z[1][:2] == "v1" else z[2]))):
+    print(f"{ten:42s} {b:8d} {dd:+18d} {'' if np.isnan(mat_diem) else f'{mat_diem:9.2f}':>9s}   {huong}")
+m = NHOM["đang chạy rồi dừng (v > 3 m/s, đi < 8 m)"] & thap_b
+print(f"\nnhóm 'đang chạy rồi dừng': {m.sum()} cảnh điểm thấp, nguyên nhân:",
+      {S.NGUYEN_NHAN_V1[i]: int((NN_B[m] == i).sum()) for i in range(len(S.NGUYEN_NHAN_V1)) if (NN_B[m] == i).any()})
+""")
+h.md("""## Ô 9. Chọn cảnh v1 cho video
+Mỗi log nằm trọn trong một gói ảnh `test_camera`. Chọn `SO_GOI_ANH` gói có nhiều cảnh ứng viên nhất, rồi trong mỗi nhóm
+chọn xoay vòng theo nguyên nhân lỗi.""")
+h.code(r"""
+txt = subprocess.run(["curl", "-fsSL", NAVTEST_YAML], text=True, capture_output=True, check=True).stdout
+sf = meta.parse_scene_filter(txt)
+PKL = trich_metadata(f"{SRC_RAW}/logs/openscene_metadata_test.tgz", set(sf["log_names"]), META_DIR)
+REC, ERR = build.collect_scenes(PKL, set(TOK), workers=N_WORKER)
+R = {r["token"]: r for r in REC}
+done = rclone("lsf", "-R", "--files-only", "--include", "done.json", SRC_FEAT).stdout.split()
+GOI = sorted(p.rsplit("/", 1)[0] for p in done if p.startswith("test_camera/"))
+rclone("copy", SRC_FEAT, "/tmp/feat_txt", "--include", "test_camera/*/CAM_F0.txt", "--transfers", "16")
+AVAIL = build.read_avail({g: f"/tmp/feat_txt/{g}/CAM_F0.txt" for g in GOI if os.path.exists(f"/tmp/feat_txt/{g}/CAM_F0.txt")})
+goi_cua = np.array([AVAIL.get(R[t]["keys"]["CAM_F0"][0], ("",))[0] if t in R else "" for t in TOK])
+NHOM_V = {
+    "3cam_sua": (xau(A) & tot(B) & (H[:, 4] >= 0.9), NN_A, f"{TEN_B} SỬA được lỗi của {TEN_A}"),
+    "3cam_hong": (tot(A) & xau(B) & (H[:, 4] >= 0.9), NN_B, f"{TEN_B} làm HỎNG cảnh {TEN_A} lái tốt"),
+    "ca_hai_sai": (xau(A) & xau(B) & (H[:, 4] >= 0.9), NN_B, "Cả hai cùng sai: lỗi chưa sửa được"),
+}
+for k, (m, _, _) in NHOM_V.items():
+    print(f"  {k:12s} {m.sum():5d} cảnh ứng viên")
+def gia_tri(gs):
+    return sum(min(SO_CANH_MOI_NHOM, int((m & np.isin(goi_cua, gs)).sum())) for m, _, _ in NHOM_V.values())
+chon_goi = []
+for _ in range(SO_GOI_ANH):
+    chon_goi.append(max((g for g in GOI if g not in chon_goi), key=lambda g: gia_tri(chon_goi + [g])))
+print("gói ảnh:", [g.split("_")[-1] for g in chon_goi], "| dùng được", gia_tri(chon_goi), "/", SO_CANH_MOI_NHOM * len(NHOM_V))
+rng = np.random.default_rng(0)
+CANH_V1, da = [], set()
+for k, (m, nn, mo_ta) in NHOM_V.items():
+    theo = {}
+    for i in rng.permutation(np.flatnonzero(m & np.isin(goi_cua, chon_goi))):
+        if TOK[i] not in da:
+            theo.setdefault(int(nn[i]), []).append(int(i))
+    lay = []
+    while len(lay) < SO_CANH_MOI_NHOM and any(theo.values()):
+        for q in sorted(theo):
+            if theo[q] and len(lay) < SO_CANH_MOI_NHOM:
+                lay.append(theo[q].pop(0))
+    for i in lay:
+        CANH_V1.append((k, mo_ta, i)); da.add(TOK[i])
+print(len(CANH_V1), "cảnh:", [(k, TOK[i][:8], S.NGUYEN_NHAN_V1[(NN_A if k == '3cam_sua' else NN_B)[i]]) for k, _, i in CANH_V1])
+""")
+h.md("""## Ô 10. Lấy ảnh thật 3 cam (L0, F0, R0) của các cảnh v1 đã chọn
+Đọc thẳng từng gói `.tgz` trên Drive, chỉ giữ ảnh 3 cam của khung t … t + 4 s (27 ảnh mỗi cảnh). Mỗi gói ≈ 4 GB, vài phút.""")
+h.code(r"""
+FR = {}
+for log in sorted({R[TOK[i]]["log"] for _, _, i in CANH_V1}):
+    frames = meta.load_pickle(f"{META_DIR}/{log}.pkl")
+    for _, _, i in CANH_V1:
+        if R[TOK[i]]["log"] == log:
+            FR[TOK[i]] = V.scene_frames(frames, TOK[i])
+can = {}
+for _, _, i in CANH_V1:
+    fl = FR[TOK[i]]
+    if fl is None:
+        continue
+    for f in fl[meta.CUR:meta.CUR + 9]:
+        for c in S.CAMS:
+            if c in f["cams"]:
+                can[(c, meta.frame_key(f, c))] = goi_cua[i]
+for g in chon_goi:
+    can_g = {k for k, gg in can.items() if gg == g}
+    if not can_g:
+        continue
+    t0, n = time.time(), 0
+    unz = ["pigz", "-dc"] if shutil.which("pigz") else ["gzip", "-dc"]
+    p1 = subprocess.Popen([RCLONE, "--config", CONF, "cat", f"{SRC_RAW}/{g}.tgz", "--buffer-size", "64M"], stdout=subprocess.PIPE)
+    p2 = subprocess.Popen(unz, stdin=p1.stdout, stdout=subprocess.PIPE, bufsize=1 << 20)
+    p1.stdout.close()
+    with tarfile.open(fileobj=p2.stdout, mode="r|") as tf:
+        for m in tf:
+            parts = m.name.split("/")
+            if not (m.isfile() and len(parts) >= 3 and parts[-2] in S.CAMS):
+                continue
+            k = (parts[-2], f"{parts[-3]}/{parts[-1].rsplit('.', 1)[0]}")
+            if k in can_g:
+                os.makedirs(f"{ANH}/{parts[-2]}/{parts[-3]}", exist_ok=True)
+                with open(f"{ANH}/{parts[-2]}/{parts[-3]}/{parts[-1]}", "wb") as f:
+                    shutil.copyfileobj(tf.extractfile(m), f)
+                n += 1
+                if n == len(can_g):
+                    break
+    p2.kill(); p1.kill(); p2.wait(); p1.wait()
+    print(f"{g.split('/')[-1]}: {n}/{len(can_g)} ảnh, {time.time() - t0:.0f} s", flush=True)
+""")
+h.md("""## Ô 11. Dữ liệu v2: cảnh tổng hợp + ảnh dựng 3 cam (HuggingFace), metadata, chọn cảnh GĐ2""")
+h.code(r"""
+t = time.time()
+if not os.path.isdir(f"{SPLIT_DIR}/synthetic_scene_pickles"):
+    p1 = subprocess.Popen(["curl", "-fL", "--retry", "5", "-sS", HF_URL], stdout=subprocess.PIPE)
+    n = 0
+    with tarfile.open(fileobj=p1.stdout, mode="r|gz") as tf:
+        for m in tf:
+            ten = m.name
+            if not m.isfile() or ".." in ten or ten.startswith("/"):
+                continue
+            if "/synthetic_scene_pickles/" in ten or any(f"/{c}/" in ten for c in S.CAMS):
+                dich = os.path.join(DATA_ROOT, ten)
+                os.makedirs(os.path.dirname(dich), exist_ok=True)
+                with open(dich, "wb") as f:
+                    shutil.copyfileobj(tf.extractfile(m), f)
+                n += 1
+    assert p1.wait() == 0, "tải gói warmup lỗi"
+    print(f"giữ {n} file trong {time.time() - t:.0f} s")
+C = {}
+for p in sorted(glob.glob(f"{SPLIT_DIR}/synthetic_scene_pickles/*.pkl")):
+    c = W.doc_canh_tong_hop(p)
+    if c["token"] in G2A and c["token"] in G2B and c["token"] in I2A and c["token"] in I2B:
+        C[c["token"]] = c
+PKL2 = trich_metadata(f"{SRC_RAW}/logs/openscene_metadata_test.tgz", {c["log"] for c in C.values()}, META_DIR)
+LOG_FR = {}
+for p in PKL2:
+    fl = meta.load_pickle(p)
+    for i, f in enumerate(fl):
+        LOG_FR[f["token"]] = (fl, i)
+d2 = {t: G2B[t]["score"] - G2A[t]["score"] for t in C}
+NHOM_V2 = {
+    "v2_tot_hon": ([t for t in sorted(C, key=lambda t: -d2[t]) if d2[t] > 0.3], f"GĐ2: {TEN_B} tốt hơn {TEN_A} nhiều nhất"),
+    "v2_kem_hon": ([t for t in sorted(C, key=lambda t: d2[t]) if d2[t] < -0.3], f"GĐ2: {TEN_B} kém hơn {TEN_A} nhiều nhất"),
+    "v2_ca_hai_sai": ([t for t in sorted(C) if G2A[t]["score"] == 0 and G2B[t]["score"] == 0], "GĐ2: cả hai đều 0 điểm"),
+    "v2_vuot_den_do": ([t for t in sorted(C) if G2B[t].get("TLC", 1) == 0], f"GĐ2: {TEN_B} vượt đèn đỏ (TLC = 0)"),
+}
+CANH_V2, da = [], set()
+for k, (ds, mo_ta) in NHOM_V2.items():
+    lay = [t for t in ds if t not in da][:SO_CANH_V2_MOI_NHOM]
+    CANH_V2 += [(k, mo_ta, t) for t in lay]; da |= set(lay)
+    print(f"  {k:16s} {len(ds):4d} ứng viên → {len(lay)}")
+print(len(C), "cảnh GĐ2 |", len(CANH_V2), f"cảnh dựng video | {time.time() - t:.0f} s")
+""")
+h.md("## Ô 12. Bản đồ nuPlan")
+h.code(r"""
+if not os.path.exists(f"{MAPS_ROOT}/nuplan-maps-v1.0.json"):
+    assert rclone("copyto", f"{SRC_RAW}/maps/nuplan-maps-v1.1.zip", "/tmp/maps.zip").returncode == 0
+    with zipfile.ZipFile("/tmp/maps.zip") as z:
+        z.extractall("/tmp/maps")
+    os.remove("/tmp/maps.zip")
+MAPS = V.MapLayers(MAPS_ROOT, {fl[meta.CUR]["map_location"] for fl in FR.values() if fl is not None} | {c["map"] for c in C.values()})
+""")
+h.md("""## Ô 13. Video v1 (navtest, ảnh thật)
+Mỗi cảnh ≈ 6 s: 1 s đứng ở t → 4 s chạy → 1 s đứng ở t + 4 s. Camera đổi ảnh mỗi 0.5 s (ảnh thật 2 Hz).""")
+h.code(r"""
+from PIL import Image
+LENH = ["rẽ trái", "đi thẳng", "rẽ phải", "không rõ"]
+COT_HIEN = ["NC", "DAC", "TTC", "EP", "PDMS"]
+bang = lambda M, i: dict(zip(COT_HIEN, M[i]))
+tong = V.Mp4Writer(f"{OUT}/so_sanh_{RUN_A}_{RUN_B}.mp4", FPS)
+HW, nhom_truoc, t0 = None, None, time.time()
+def them(ws, frames):
+    for f in frames:
+        if HW is not None and f.shape[:2] != HW:
+            f = W.dat_vao_khung(f, HW)
+        for w in ws:
+            w.add(f)
+for so, (k, mo_ta, i) in enumerate(CANH_V1):
+    tok, fl = TOK[i], FR[TOK[i]]
+    if fl is None:
+        print("bỏ", tok, "(không đủ 14 khung)"); continue
+    imgs = {c: {} for c in S.CAMS}
+    for f in fl[meta.CUR:meta.CUR + 9]:
+        for c in S.CAMS:
+            if c in f["cams"]:
+                p = f"{ANH}/{c}/{f['log_name']}/{os.path.basename(f['cams'][c]['data_path'])}"
+                if os.path.exists(p):
+                    imgs[c][meta.frame_key(f, c)] = np.asarray(Image.open(p).convert("RGB"))
+    trajs = {"người lái": (GT[i], S.MAU["nguoi_lai"], "vien"), f"{TEN_A} ({RUN_A})": (TRAJ_A[i], S.MAU["a"], "vien"),
+             f"{TEN_B} ({RUN_B})": (TRAJ_B[i], S.MAU["b"], "dac")}
+    hang = [("người lái", S.MAU["nguoi_lai"], bang(H, i)), (f"{TEN_A} ({RUN_A})", S.MAU["a"], bang(A, i)),
+            (f"{TEN_B} ({RUN_B})", S.MAU["b"], bang(B, i))]
+    lenh = LENH[int(np.argmax(R[tok]["ego"][4:8]))]
+    ghi = [f"cảnh {tok} · {fl[meta.CUR]['map_location']} · v = {V0[i]:.1f} m/s · lệnh lái: {lenh}",
+           f"lỗi chính: {TEN_A}: {S.NGUYEN_NHAN_V1[NN_A[i]] if A[i, 4] < .5 else 'không'} · "
+           f"{TEN_B}: {S.NGUYEN_NHAN_V1[NN_B[i]] if B[i, 4] < .5 else 'không'}",
+           f"hộp đỏ đặc = {TEN_B}, khung tím nét đứt = {TEN_A}, khung xanh lá = người lái (cả hai mô hình λ = 1)",
+           "phát lại 4 s: xe khác đi đúng như dữ liệu đã ghi (không phản ứng theo xe mình)"]
+    geoms = MAPS.local(fl[meta.CUR]["map_location"], meta.pose_se2(fl[meta.CUR]))
+    khung = S.render_v1(fl, trajs, COT_HIEN, hang, imgs, geoms, fps=FPS, title=f"[{k}] {mo_ta}", ghi_chu=ghi,
+                        tieu_de_bang="Điểm NAVSIM v1 của cảnh này (1 = đạt, 0 = trượt)")
+    HW = HW or khung[0].shape[:2]
+    V.write_video(khung, f"{OUT}/v1_{so:02d}_{k}_{tok}.mp4", FPS)
+    Image.fromarray(khung[int(FPS * 1.0) + 15]).save(f"{OUT}/v1_{so:02d}_{k}_{tok}.png")
+    if k != nhom_truoc:
+        them([tong], [W.the_chu(f"NAVSIM v1 · navtest (ảnh thật)\n{mo_ta}\n{NHOM_V[k][0].sum()} cảnh như vậy trên {len(TOK)}", HW)] * (FPS * 2))
+        nhom_truoc = k
+    them([tong], khung)
+    print(f"  {so + 1}/{len(CANH_V1)} {k:12s} {tok} | ảnh {sum(len(v) for v in imgs.values())}/27 | {time.time() - t0:.0f} s", flush=True)
+""")
+h.md("""## Ô 14. Video v2 GĐ2 (ảnh dựng nhân tạo 3 cam)
+Đường xanh lá = người lái thật của cảnh gốc, vẽ trong hệ toạ độ của cảnh tổng hợp: thấy ngay xe bị đặt lệch bao nhiêu.""")
+h.code(r"""
+COT2_HIEN = ["NC", "DAC", "DDC", "TLC", "LK", "TTC", "EP", "EPDMS"]
+bang2 = lambda d: {**{k: d.get(k) for k in COT2_HIEN[:-1]}, "EPDMS": d["score"]}
+for so, (k, mo_ta, t) in enumerate(CANH_V2):
+    c = C[t]
+    dn = None
+    if c["song_sinh"] in LOG_FR:
+        fl, ih = LOG_FR[c["song_sinh"]]
+        dn = meta.to_local(c["pose"], np.array([meta.pose_se2(f) for f in fl[ih:ih + 9]]))
+    imgs = {}
+    for cam in S.CAMS:
+        p = f"{SPLIT_DIR}/sensor_blobs/{c['cams'][cam]['data_path']}" if cam in c["cams"] else ""
+        imgs[cam] = np.asarray(Image.open(p).convert("RGB")) if p and os.path.exists(p) else None
+    trajs = {f"{TEN_A} ({RUN_A})": (P2A["mo_hinh_lam1"][I2A[t]], S.MAU["a"], "vien"),
+             f"{TEN_B} ({RUN_B})": (P2B["mo_hinh_lam1"][I2B[t]], S.MAU["b"], "dac")}
+    hang = [(f"{TEN_A} ({RUN_A})", S.MAU["a"], bang2(G2A[t])), (f"{TEN_B} ({RUN_B})", S.MAU["b"], bang2(G2B[t]))]
+    geoms = MAPS.local(c["map"], c["pose"])
+    ll, _ = W.lech_lan(geoms)
+    lech = ""
+    if dn is not None:
+        doc, ngang, goc = W.lech_so_voi(meta.pose_se2(LOG_FR[c["song_sinh"]][0][LOG_FR[c["song_sinh"]][1]]), c["pose"])
+        lech = f"xuất phát lệch so với người lái thật: dọc {doc:+.1f} m, ngang {ngang:+.1f} m, góc {goc:+.0f}° · "
+    ghi = [f"cảnh tổng hợp {t} · từ cảnh gốc {c['goc']} · v = {c['v']:.1f} m/s",
+           lech + f"cách tim làn {ll:.1f} m",
+           f"{TEN_A}: {W.mo_ta_diem(G2A[t])}", f"{TEN_B}: {W.mo_ta_diem(G2B[t])}",
+           "xe khác đứng yên trong hình; khi chấm, navsim cho chúng phản ứng theo IDM"]
+    khung = S.render_v2(c, trajs, COT2_HIEN, hang, imgs, geoms, dn, fps=FPS, title=f"[{k}] {mo_ta}", ghi_chu=ghi,
+                        tieu_de_bang="Điểm NAVSIM v2 GĐ2 của cảnh này")
+    V.write_video(khung, f"{OUT}/v2_{so:02d}_{k}_{t}.mp4", FPS)
+    Image.fromarray(khung[int(FPS * 1.0) + 15]).save(f"{OUT}/v2_{so:02d}_{k}_{t}.png")
+    if k != nhom_truoc:
+        them([tong], [W.the_chu(f"NAVSIM v2 · GĐ2 (xe bị đặt lệch, ảnh dựng nhân tạo)\n{mo_ta}\n"
+                                f"{len(NHOM_V2[k][0])} cảnh như vậy trên {len(C)}", HW)] * (FPS * 2))
+        nhom_truoc = k
+    them([tong], khung)
+    print(f"  {so + 1}/{len(CANH_V2)} {k:16s} {t} | ảnh {sum(v is not None for v in imgs.values())}/3 | {time.time() - t0:.0f} s", flush=True)
+tong.close()
+print("xong:", f"{sum(os.path.getsize(p) for p in glob.glob(f'{OUT}/*') if os.path.isfile(p)) / 1e6:.1f} MB")
+""")
+h.md("## Ô 15. Xem và lưu lên Drive")
+h.code(r"""
+r = rclone("copy", OUT, DST)
+print("đã lưu lên Drive:" if r.returncode == 0 else r.stderr[-300:], DST)
+for p in sorted(glob.glob(f"{OUT}/v1_*.png"))[::SO_CANH_MOI_NHOM] + sorted(glob.glob(f"{OUT}/v2_*.png"))[::SO_CANH_V2_MOI_NHOM]:
+    print(os.path.basename(p)); display(IImage(p, width=1200))
+display(Video(f"{OUT}/so_sanh_{RUN_A}_{RUN_B}.mp4", embed=True, width=1200))
+""")
+h.save("08_so_sanh_1cam_3cam.ipynb", gpu=False)

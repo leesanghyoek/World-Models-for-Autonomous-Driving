@@ -52,7 +52,7 @@ def doc_canh_tong_hop(path):
     """synthetic_scene_pickles/<token>.pkl → dict gọn:
     token, log, map, goc (token cảnh thật GĐ1), song_sinh (token khung thật cùng lúc, t + 4 s của cảnh gốc),
     pose (x, y, θ toàn cục lúc t), v (m/s), hop [(loại, x, y, θ, dài, rộng)] hệ ego lúc t, cam (calib + đường dẫn ảnh
-    CAM_F0 lúc t), den [(id, đỏ?)], lich_su [4, 3] toàn cục.
+    CAM_F0 lúc t), cams ({CAM_xx: như cam} cho mọi cam có trong file), den [(id, đỏ?)], lich_su [4, 3] toàn cục.
     """
     with open(path, "rb") as f:
         d = _TongHopUnpickler(f).load()
@@ -64,12 +64,15 @@ def doc_canh_tong_hop(path):
     if isinstance(a, dict) and len(a.get("boxes", [])):
         b = np.asarray(a["boxes"], np.float64).reshape(-1, 7)
         hop = [(n, b[i, 0], b[i, 1], b[i, 6], b[i, 3], b[i, 4]) for i, n in enumerate(a["names"])]
-    cam = dict(cur["camera_dict"].get("cam_f0") or cur["camera_dict"].get("CAM_F0"))
+    cd = cur["camera_dict"]
+    cams = {c: dict(cd.get(c.lower()) or cd.get(c)) for c in ("CAM_F0", "CAM_L0", "CAM_R0", "CAM_L1", "CAM_R1", "CAM_L2",
+                                                               "CAM_R2", "CAM_B0") if cd.get(c.lower()) or cd.get(c)}
+    cam = cams["CAM_F0"]
     den = [(int(x[0]), bool(x[1])) for x in (cur.get("traffic_lights") or []) if isinstance(x, (tuple, list)) and len(x) == 2]
     return {"token": sm["initial_token"], "log": sm["log_name"], "map": sm.get("map_name", ""),
             "goc": sm["corresponding_original_initial_token"],
             "song_sinh": sm["corresponding_original_scene"], "pose": np.asarray(es["ego_pose"], np.float64),
-            "v": float(np.linalg.norm(np.asarray(es["ego_velocity"], np.float64)[:2])), "hop": hop, "cam": cam,
+            "v": float(np.linalg.norm(np.asarray(es["ego_velocity"], np.float64)[:2])), "hop": hop, "cam": cam, "cams": cams,
             "den": den, "lich_su": np.array([np.asarray(f["ego_status"]["ego_pose"], np.float64) for f in fr])}
 
 
