@@ -3618,7 +3618,8 @@ so = lambda n: f"{n:,}".replace(",", " ")
 """)
 u.md("""## Ô 5. Chạy thử: mô hình (torch) chọn giống numpy khi bật điều kiện lệnh
 Notebook 03 áp quy tắc bằng mô hình thật (`dung_trong_so` + `model.infer` / `model.select`), còn notebook này dò bằng numpy.
-Hai bên phải chọn **cùng** quỹ đạo. Thử trên mô hình khởi tạo ngẫu nhiên + 64 cảnh giả (CPU). Mong đợi: `Chạy thử thành công.`""")
+Hai bên phải chọn **cùng** quỹ đạo. Thử trên mô hình khởi tạo ngẫu nhiên + 300 cảnh giả (30 cảnh val, CPU, ≈ 2–3 phút).
+So sánh **quỹ đạo** (không so số thứ tự: vocab giả có thể có quỹ đạo trùng nhau). Mong đợi: `Chạy thử thành công.`""")
 u.code(r"""
 if CHAY_THU:
     import torch
@@ -3631,13 +3632,16 @@ if CHAY_THU:
     t = time.time()
     dev = torch.device("cpu")
     torch.manual_seed(0)
-    root = make_fake_root("/tmp/fake12", n=64, cams=("CAM_F0",))
+    root = make_fake_root("/tmp/fake12", n=300, cams=("CAM_F0",))     # n ≥ 256: vocab giả không lặp quỹ đạo
     m0 = build_model(Cfg(cams=("CAM_F0",)), root, dev).eval()
     ds0 = SceneData(root, m0.cfg, "val")
     D0 = T.chuan_bi(T.diem_tat_ca(m0, DataLoader(ds0, 16), dev, log_every=0), THANG)
     co_re = D0["khop"].any(1)
+    V0 = D0["vocab"]
+    trung = lambda a, b: float((np.abs(V0[a] - V0[b]).max((1, 2)) < 1e-5).mean())     # cùng quỹ đạo (không cần cùng số thứ tự)
     print(f"{len(ds0)} cảnh giả, {co_re.sum()} cảnh có quỹ đạo khớp lệnh rẽ trong vocab | numpy mặc định trùng model.select: "
-          f"{(T.chon(D0, T.MAC_DINH) == D0['chon_goc']).mean():.0%}")
+          f"{trung(T.chon(D0, T.MAC_DINH), D0['chon_goc']):.0%}")
+    assert trung(T.chon(D0, T.MAC_DINH), D0["chon_goc"]) >= 0.95, "numpy (công thức mặc định) chọn khác mô hình"
     for ts0 in ({**T.MAC_DINH, "w_cmd": 4.0, "thang": THANG}, {**T.MAC_DINH, "du_phong": True, "top_k": 8, "thang": THANG},
                 {**T.MAC_DINH, "w_DAC": 8.0, "lam": 4.0, "w_cmd": 2.0, "du_phong": True, "thang": THANG}):
         chon_m = []
@@ -3647,9 +3651,9 @@ if CHAY_THU:
                 chon_m.append(m0.select(res, lam0)[0].numpy())
         chon_m = np.concatenate(chon_m)
         chon_n = T.chon(D0, ts0)
-        doi = (chon_n != T.chon(D0, T.MAC_DINH)).sum()
-        print(f"   {ts0} → torch trùng numpy {(chon_m == chon_n).mean():.0%} ({doi} cảnh đổi so với mặc định)")
-        assert (chon_m == chon_n).mean() >= 0.95, "torch chọn khác numpy: kiểm tra wmad/model.py (khop_lenh, infer, select)"
+        doi = int(round((1 - trung(chon_n, T.chon(D0, T.MAC_DINH))) * len(chon_n)))
+        print(f"   {ts0} → torch trùng numpy {trung(chon_m, chon_n):.0%} ({doi} cảnh đổi so với mặc định)")
+        assert trung(chon_m, chon_n) >= 0.95, "torch chọn khác numpy: kiểm tra wmad/model.py (khop_lenh, infer, select)"
     assert not any(hasattr(m0, k) for k in ("w_cmd", "du_phong", "thang")), "dung_trong_so không trả lại mô hình như cũ"
     del m0, D0
     print(f"Chạy thử thành công. ({time.time() - t:.0f} s)")
