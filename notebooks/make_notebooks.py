@@ -594,7 +594,7 @@ CKPT = "best.pt"
 LAMS = [0.0, 1.0, 2.0]
 KIEM_TRA_ANH = True               # thêm 2 phương án kiểm tra: ảnh của cảnh khác / ảnh bằng 0 (λ = 1) → mô hình có thật sự nhìn ảnh?
 TRONG_SO = True                   # thêm phương án mo_hinh_ts: công thức chọn đã dò ở notebook 09 (bỏ qua nếu chưa chạy 09)
-LENH = True                       # thêm phương án mo_hinh_lenh: quy tắc khớp lệnh của notebook 12 (bỏ qua nếu chưa chạy 12)
+LENH = False                      # True: thêm mo_hinh_lenh (quy tắc khớp lệnh, notebook 12). f3_v1: 12 kết luận KHÔNG NÊN (w_cmd = 0)
 NAVSIM_REF = "v1.1"
 NAVTEST_YAML = (f"https://raw.githubusercontent.com/autonomousvision/navsim/{{NAVSIM_REF}}/navsim/planning/script/config/"
                 "common/train_test_split/scene_filter/navtest.yaml")
