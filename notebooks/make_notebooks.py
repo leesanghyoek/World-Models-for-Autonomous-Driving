@@ -1,6 +1,6 @@
-"""Sinh 10 notebook Kaggle: 01 chuẩn bị dữ liệu, 02 train, 03 dự đoán navtest, 04 chấm navsim v1, 05 video, 06 chấm navsim v2,
+"""Sinh 11 notebook Kaggle: 01 chuẩn bị dữ liệu, 02 train, 03 dự đoán navtest, 04 chấm navsim v1, 05 video, 06 chấm navsim v2,
 07 minh hoạ v1 + v2, 08 so sánh hai lần train (1 cam / 3 cam) bằng số liệu + video, 09 dò trọng số chọn quỹ đạo (không train lại),
-10 video benchmark của mô hình cuối.
+10 video benchmark của mô hình cuối, 11 đo lỗi "bỏ rẽ" (lệnh rẽ mà mô hình đi thẳng).
 
 Chạy:  python3 notebooks/make_notebooks.py     (kiểm tra cú pháp từng ô code)
 Sửa nội dung ô thì sửa ở đây rồi chạy lại, không sửa tay file .ipynb.
@@ -3181,3 +3181,302 @@ for p in dau.values():
 display(Video(f"{OUT}/benchmark_{RUN}.mp4", embed=True, width=1200))
 """)
 q.save("10_video_benchmark.ipynb", gpu=False)
+
+
+# ============================================================================= 11
+o = NB()
+o.md(r"""
+# 11. Đo lỗi "bỏ rẽ": lệnh là rẽ mà mô hình đi thẳng (Kaggle, CPU)
+
+Ví dụ: cảnh `43162b00fe4550b8`. Lệnh lái "rẽ phải", người lái vào làn rẽ phải, mô hình đi thẳng và cắt qua đảo giao thông
+(DAC = 0, PDMS = 0). Notebook này **không train, không chấm lại**: đọc kết quả notebook 03 + 04 (navtest) và 09 (val) để trả lời:
+
+1. **Lệnh lái có đáng tin không?** Lệnh "rẽ" mà người lái đi thẳng bao nhiêu lần (lệnh nhiễu thì ép mô hình nghe lệnh sẽ hại).
+2. **Lỗi khi rẽ thuộc loại nào, mất bao nhiêu điểm?** Trong các cảnh rẽ gắt có lệnh đúng, phân loại quỹ đạo của mô hình:
+
+| Loại | Nghĩa | Cách sửa phù hợp |
+|---|---|---|
+| **bỏ rẽ (đi thẳng)**, **rẽ ngược** | mô hình không nghe lệnh | điều kiện "khớp lệnh" trong công thức chọn (không train), hoặc đưa lệnh vào mạnh hơn (train lại) |
+| **rẽ nhưng ra khỏi đường** | có rẽ nhưng đặt xe lệch ngang, cắt lề | điều kiện khớp lệnh **không giúp**; cần phân biệt quỹ đạo gần nhau tốt hơn |
+| **rẽ nhưng va chạm** | có rẽ nhưng đâm | giống lỗi NC chung |
+
+   "Mất" = số điểm PDMS (toàn navtest) lấy lại được nếu loại lỗi đó được sửa tới mức người lái: **trần**, không thể đạt hết.
+3. **Chọn lại có sửa được không?** Trên val (file `diem_val.npz` của notebook 09, có điểm nhãn của cả 256 quỹ đạo):
+   ở các cảnh bỏ rẽ, top-16 hiện tại có sẵn quỹ đạo **khớp lệnh và tốt** không. Có → bước 2 (thêm điều kiện khớp lệnh,
+   dò trọng số) đáng làm. Không → lỗi nằm ở ⑦, phải train lại.
+
+Ngưỡng (đổi ở Ô 1): rẽ gắt = người lái lệch > `GAT` = 5 m sau 4 s; mô hình "đi thẳng" = lệch về phía lệnh < `THANG` = 2 m.
+Cảnh không có đặc trưng ảnh (notebook 03 thay bằng vận tốc không đổi) bị loại khỏi phép đếm.
+
+**Chuẩn bị:** Accelerator **None (CPU)**, Internet **On**, secret `RCLONE_CONF`. Đã chạy notebook 03, 04 (và 09 cho phần val).
+Khoảng 5–10 phút. Ra: `/kaggle/working/do_bo_re/` và `gdrive:navsim_eval/navtest/<RUN>/do_bo_re/`.
+""")
+o.md("## Ô 1. Cấu hình")
+o.code(rf"""
+import os, re, io, sys, json, time, glob, shutil, zipfile, tarfile, subprocess, csv
+import numpy as np
+
+REPO = "{REPO}"
+RUN = "f3_v1"
+GAT = 5.0                         # người lái lệch > GAT m (sau 4 s) về phía lệnh = cảnh rẽ gắt
+THANG = 2.0                       # mô hình lệch về phía lệnh < THANG m = đi thẳng (bỏ rẽ)
+KIEM = "43162b00fe4550b8"         # cảnh đã thấy trong video notebook 10: phải được đếm là "bỏ rẽ"
+SO_VI_DU = 12
+SRC_RAW = "gdrive:navsim_raw"
+EVAL = f"gdrive:navsim_eval/navtest/{{RUN}}"
+VAL = f"gdrive:navsim_eval/chon_trong_so/{{RUN}}"
+DST = f"{{EVAL}}/do_bo_re"
+NAVTEST_YAML = ("https://raw.githubusercontent.com/autonomousvision/navsim/v1.1/navsim/planning/script/config/"
+                "common/train_test_split/scene_filter/navtest.yaml")
+RCLONE, CONF = "/tmp/rclone", "/tmp/rclone.conf"
+CODE = "/tmp/code"
+WORK = "/tmp/bo_re"
+META_DIR = f"{{WORK}}/meta"
+OUT = "/kaggle/working/do_bo_re" if os.path.isdir("/kaggle/working") else f"{{WORK}}/out"
+N_WORKER = os.cpu_count() or 4
+for d in (WORK, OUT, f"{{WORK}}/ket_qua"):
+    os.makedirs(d, exist_ok=True)
+print("CPU:", N_WORKER, "| run:", RUN, "| ra:", OUT)
+""")
+o.md("## Ô 2. Cài rclone")
+o.code(RCLONE_CELL)
+o.md(CONF_MD)
+o.code(CONF_CELL)
+o.md("## Ô 4. Lấy code từ GitHub")
+o.code(REPO_CELL + r"""
+from prep import build, meta
+from prep import v2_viz as W
+from wmad import lenh_lai as L
+from wmad import chon_trong_so as T
+from IPython.display import Image as IImage, display
+""" + TRICH_META_FN)
+o.md("""## Ô 5. navtest: quỹ đạo (notebook 03), điểm từng cảnh (notebook 04), lệnh lái (metadata)""")
+o.code(r"""
+assert rclone("copyto", f"{EVAL}/du_doan.npz", f"{WORK}/du_doan.npz").returncode == 0, f"thiếu {EVAL}/du_doan.npz: chạy notebook 03"
+D = {}
+for m in ("nguoi_lai", "mo_hinh_lam1", "mo_hinh_ts"):
+    if rclone("copyto", f"{EVAL}/ket_qua/{m}.csv", f"{WORK}/ket_qua/{m}.csv").returncode == 0:
+        D[m] = W.doc_v1(f"{WORK}/ket_qua/{m}.csv")
+assert "nguoi_lai" in D and "mo_hinh_lam1" in D, f"thiếu {EVAL}/ket_qua/*.csv: chạy notebook 04"
+PA = [m for m in ("mo_hinh_lam1", "mo_hinh_ts") if m in D]
+TEN = {"mo_hinh_lam1": "λ = 1 (mặc định)", "mo_hinh_ts": "mô hình cuối (dò 09)"}
+PR = np.load(f"{WORK}/du_doan.npz", allow_pickle=False)
+tok_all = PR["token"].tolist()
+
+txt = subprocess.run(["curl", "-fsSL", NAVTEST_YAML], text=True, capture_output=True, check=True).stdout
+sf = meta.parse_scene_filter(txt)
+PKL = trich_metadata(f"{SRC_RAW}/logs/openscene_metadata_test.tgz", set(sf["log_names"]), META_DIR)
+REC, ERR = build.collect_scenes(PKL, set(tok_all), workers=N_WORKER)
+EGO = {r["token"]: r["ego"] for r in REC}
+idx = [i for i, t in enumerate(tok_all) if t in EGO and all(t in D[m] for m in D)]
+co_anh = ~np.all(np.isclose(PR["mo_hinh_lam1"][idx], PR["van_toc_khong_doi"][idx], atol=1e-4), axis=(1, 2))
+idx = [i for i, c in zip(idx, co_anh) if c]
+TOK = [tok_all[i] for i in idx]
+N = len(TOK)
+CMD = L.lenh(np.stack([EGO[t] for t in TOK]))
+TR = {m: PR[m][idx] for m in ["nguoi_lai"] + PA}
+Y4 = {m: TR[m][:, -1, 1] for m in TR}
+DIEM = {m: np.array([[D[m][t].get(c, np.nan) for c in ("NC", "DAC", "score")] for t in TOK]) for m in D}
+so = lambda n: f"{n:,}".replace(",", " ")
+print(f"{so(len(tok_all))} cảnh navtest | {so(len(EGO))} có metadata | bỏ {so(int((~co_anh).sum()))} cảnh không có ảnh "
+      f"| còn {so(N)} cảnh")
+print("lệnh lái:", {L.TEN_LENH[k]: so(int((CMD == k).sum())) for k in range(4)})
+print("PDMS:", {m: round(100 * DIEM[m][:, 2].mean(), 1) for m in D})
+""")
+o.md("""## Ô 6. Lệnh lái có đáng tin không
+Mỗi hàng là một lệnh, mỗi cột là việc người lái thật làm trong 4 s (lệch ngang > 5 m = gắt, 1–5 m = nhẹ).
+Lệnh "rẽ" mà người lái đi thẳng nhiều → lệnh nhiễu (thường do lệnh đã báo rẽ từ xa, chỗ rẽ nằm sau 4 s):
+khi đó ép mô hình nghe lệnh sẽ làm hỏng các cảnh đang đúng.""")
+o.code(r"""
+B = L.bang_lenh(CMD, Y4["nguoi_lai"], GAT, 1.0)
+print(f"{'lệnh':10s}" + "".join(f"{c:>11s}" for c in L.NGUOI) + f"{'tổng':>9s}")
+for k in range(4):
+    if B[k].sum():
+        print(f"{L.TEN_LENH[k]:10s}" + "".join(f"{so(int(v)):>6s} {100 * v / B[k].sum():3.0f}%" for v in B[k]) + f"{so(int(B[k].sum())):>9s}")
+lenh_re = np.isin(CMD, (0, 2))
+NHIEU = float((np.abs(Y4["nguoi_lai"][lenh_re]) <= 1.0).mean()) if lenh_re.any() else float("nan")
+gat_nguoi = np.abs(Y4["nguoi_lai"]) > GAT
+dung_huong = L.canh_re(CMD, Y4["nguoi_lai"], GAT)
+print(f"\nlệnh rẽ mà người lái đi thẳng (|y| ≤ 1 m): {100 * NHIEU:.1f} %")
+print(f"người lái rẽ gắt: {so(int(gat_nguoi.sum()))} cảnh, lệnh đúng hướng ở {100 * dung_huong.sum() / max(1, gat_nguoi.sum()):.1f} %"
+      f" → {so(int(dung_huong.sum()))} 'cảnh rẽ gắt có lệnh' dùng để đếm bỏ rẽ")
+""")
+o.md("""## Ô 7. Trên navtest: mô hình làm gì ở các cảnh rẽ gắt có lệnh
+Điểm là điểm chính thức của notebook 04. Mỗi phương án một bảng. Thêm: các cảnh DAC = 0 chia theo nguồn gốc,
+và chiều ngược lại (lệnh thẳng, người đi thẳng mà mô hình tự rẽ gắt).""")
+o.code(r"""
+KQ = {}
+for m in PA:
+    nc, dac, p = DIEM[m][:, 0], DIEM[m][:, 1], DIEM[m][:, 2]
+    loai = L.phan_loai(CMD, Y4["nguoi_lai"], Y4[m], nc, dac, GAT, THANG)
+    th = L.tong_hop(loai, p, DIEM["nguoi_lai"][:, 2], N)
+    KQ[m] = {"loai": loai, "tong_hop": th, "dac0": L.tach_dac0(loai, dac),
+             "tu_re": int(L.tu_re(CMD, Y4["nguoi_lai"], Y4[m], GAT).sum())}
+    n_re = int((loai != "").sum())
+    print(f"== {m} ({TEN[m]}) · {so(n_re)} cảnh rẽ gắt có lệnh")
+    print(f"   {'loại':26s} {'cảnh':>6s} {'tỉ lệ':>7s} {'PDMS mô hình':>13s} {'PDMS người':>11s} {'mất (điểm)':>11s}")
+    for t, r in th.items():
+        print(f"   {t:26s} {so(r['so_canh']):>6s} {100 * r['ty_le']:6.1f}% {100 * r['pdms_mo_hinh']:13.1f} "
+              f"{100 * r['pdms_nguoi']:11.1f} {r['mat']:+11.2f}")
+    for k, hu in ((0, "trái"), (2, "phải")):
+        mm = (CMD == k) & (loai != "")
+        bo = mm & np.isin(loai, L.LOAI_BO_RE)
+        print(f"   lệnh rẽ {hu}: {so(int(mm.sum()))} cảnh, bỏ rẽ / rẽ ngược {so(int(bo.sum()))} ({100 * bo.sum() / max(1, mm.sum()):.1f} %)")
+    print("   DAC = 0 theo nguồn gốc:", KQ[m]["dac0"])
+    print(f"   lệnh thẳng, người đi thẳng mà mô hình tự rẽ gắt: {KQ[m]['tu_re']} cảnh")
+    if KIEM in TOK:
+        i = TOK.index(KIEM)
+        print(f"   kiểm tra {KIEM}: lệnh {L.TEN_LENH[CMD[i]]}, người y = {Y4['nguoi_lai'][i]:+.1f} m, "
+              f"mô hình y = {Y4[m][i]:+.1f} m → '{loai[i] or 'không phải cảnh rẽ gắt có lệnh'}'")
+    print()
+CHINH = PA[-1]
+L_CHINH = KQ[CHINH]["loai"]
+with open(f"{OUT}/canh_bo_re.csv", "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["token", "lenh", "loai", "y4_nguoi", *[f"y4_{m}" for m in PA], *[f"pdms_{m}" for m in PA], "pdms_nguoi"])
+    for i in np.flatnonzero(L_CHINH != ""):
+        w.writerow([TOK[i], L.TEN_LENH[CMD[i]], L_CHINH[i], round(float(Y4["nguoi_lai"][i]), 2),
+                    *[round(float(Y4[m][i]), 2) for m in PA], *[round(float(DIEM[m][i, 2]), 3) for m in PA],
+                    round(float(DIEM["nguoi_lai"][i, 2]), 3)])
+print("đã ghi canh_bo_re.csv (mọi cảnh rẽ gắt có lệnh, kèm loại) theo", CHINH)
+""")
+o.md("""## Ô 8. Hình
+- `phan_tan.png`: mỗi chấm là một cảnh rẽ gắt có lệnh; trục ngang = người lái lệch bao nhiêu, trục dọc = mô hình lệch bao nhiêu.
+  Chấm nằm trong dải xám quanh 0 = mô hình đi thẳng (bỏ rẽ).
+- `vi_du_bo_re.png`: vài cảnh bỏ rẽ, nhìn từ trên xuống (chỉ quỹ đạo, không có bản đồ).""")
+o.code(r"""
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+MAU_LOAI = dict(zip(L.LOAI, ("#e03131", "#862e9c", "#f08c00", "#1c7ed6", "#2f9e44")))
+fig, axs = plt.subplots(1, 2, figsize=(16, 7.5))
+for ax, (k, hu) in zip(axs, ((0, "trái"), (2, "phải"))):
+    s = L.phia(np.array([k]))[0]
+    for t in L.LOAI:
+        mm = (CMD == k) & (L_CHINH == t)
+        ax.scatter(s * Y4["nguoi_lai"][mm], s * Y4[CHINH][mm], s=7, alpha=0.6, color=MAU_LOAI[t], label=f"{t} ({so(int(mm.sum()))})")
+    ax.axhspan(-THANG, THANG, color="#adb5bd", alpha=0.25)
+    lim = max(10, float(np.percentile(np.abs(Y4["nguoi_lai"][L_CHINH != ""]), 99)) if (L_CHINH != "").any() else 10)
+    ax.plot([0, lim], [0, lim], "k--", lw=0.8)
+    ax.set_xlim(GAT - 0.5, lim); ax.set_ylim(-lim / 2, lim)
+    ax.set_xlabel(f"người lái lệch về phía {hu} sau 4 s (m)"); ax.set_ylabel(f"mô hình lệch về phía {hu} sau 4 s (m)")
+    ax.set_title(f"lệnh rẽ {hu} · {TEN[CHINH]} · dải xám = đi thẳng", fontsize=11)
+    ax.legend(fontsize=8.5, loc="upper left")
+plt.tight_layout(); plt.savefig(f"{OUT}/phan_tan.png", dpi=100); plt.close()
+
+vd = np.flatnonzero(np.isin(L_CHINH, L.LOAI_BO_RE))
+vd = vd[np.argsort(-(DIEM["nguoi_lai"][vd, 2] - DIEM[CHINH][vd, 2]))]
+if KIEM in TOK and TOK.index(KIEM) in vd:                 # cảnh đã thấy trong video luôn đứng đầu
+    vd = np.r_[TOK.index(KIEM), vd[vd != TOK.index(KIEM)]]
+vd = vd[:SO_VI_DU]
+if len(vd):
+    cot = 6
+    fig, axs = plt.subplots(int(np.ceil(len(vd) / cot)), cot, figsize=(3 * cot, 4.2 * int(np.ceil(len(vd) / cot))), squeeze=False)
+    MAU = {"nguoi_lai": "#2f9e44", "mo_hinh_lam1": "#7048e8", "mo_hinh_ts": "#e03131"}
+    for ax, i in zip(axs.ravel(), vd):
+        for m in ["nguoi_lai"] + PA:
+            tr = np.r_[np.zeros((1, 3)), TR[m][i]]
+            ax.plot(-tr[:, 1], tr[:, 0], "o-", ms=2.5, color=MAU[m], lw=1.6, label={"nguoi_lai": "người lái"}.get(m, TEN.get(m)))
+        ax.add_patch(plt.Rectangle((-1, -2.5), 2, 4.9, fc="#868e96", alpha=0.5))
+        ax.set_aspect("equal"); ax.set_xlim(-25, 25); ax.set_ylim(-5, 45); ax.set_xlabel("← trái · phải → (m)", fontsize=7)
+        ax.set_title(f"{TOK[i][:8]} · lệnh {L.TEN_LENH[CMD[i]]}\nPDMS người {DIEM['nguoi_lai'][i, 2]:.2f} · mô hình {DIEM[CHINH][i, 2]:.2f}",
+                     fontsize=9)
+        ax.tick_params(labelsize=7)
+    for ax in axs.ravel()[len(vd):]:
+        ax.axis("off")
+    axs.ravel()[0].legend(fontsize=7, loc="lower left")
+    plt.tight_layout(); plt.savefig(f"{OUT}/vi_du_bo_re.png", dpi=100); plt.close()
+for p in ("phan_tan.png", "vi_du_bo_re.png"):
+    if os.path.exists(f"{OUT}/{p}"):
+        display(IImage(f"{OUT}/{p}", width=1100))
+""")
+o.md("""## Ô 9. Trên val: chọn lại có sửa được không (để quyết định bước 2)
+Dùng `diem_val.npz` của notebook 09: ⑦ và ⑥ đã chấm **cả 256** quỹ đạo của mỗi cảnh val, và có điểm nhãn (xấp xỉ) cho từng
+quỹ đạo. Ở các cảnh bỏ rẽ (phân loại như Ô 7, nhưng bằng nhãn xấp xỉ):
+- **top-16 có quỹ đạo khớp lệnh và tốt (PDMS nhãn ≥ 0.8)**: chọn lại là sửa được → bước 2 có cơ hội;
+- **vocab có quỹ đạo như vậy** nhưng top-16 không: ⑦ xếp nó quá thấp → phải train lại (hoặc mở rộng top-k);
+- **p_im dồn vào quỹ đạo khớp lệnh**: phần bắt chước của ⑦ có "nghe" lệnh không (so với các cảnh rẽ đúng);
+- **⑦ đoán DAC của quỹ đạo đã chọn**: ⑦ có biết quỹ đạo đi thẳng đó ra khỏi đường không.
+- `tang`: PDMS (×100, toàn val) nếu ở mọi cảnh bỏ rẽ chọn quỹ đạo khớp lệnh tốt nhất trong top-16 (trần của bước 2).""")
+o.code(r"""
+VAL_KQ = None
+if rclone("copyto", f"{VAL}/diem_val.npz", f"{WORK}/diem_val.npz").returncode == 0:
+    Z = np.load(f"{WORK}/diem_val.npz", allow_pickle=False)
+    DV = T.chuan_bi({k: Z[k] for k in Z.files if k not in ("token", "log")})
+    CB = {"mặc định": dict(T.MAC_DINH)}
+    if rclone("copyto", f"{VAL}/trong_so_chon.json", f"{WORK}/trong_so_chon.json").returncode == 0:
+        J = json.load(open(f"{WORK}/trong_so_chon.json"))
+        CB = {"mặc định": J["mac_dinh"], "dò 09": J["trong_so"]}
+    cmd_v = L.lenh(DV["ego"])
+    y_h = DV["gt"][:, -1, 1].astype(np.float32)
+    vy = DV["vocab"][:, -1, 1].astype(np.float32)
+    r = np.arange(len(cmd_v))
+    VAL_KQ = {}
+    print(f"val: {so(len(r))} cảnh | cảnh rẽ gắt có lệnh: {so(int(L.canh_re(cmd_v, y_h, GAT).sum()))} | "
+          f"lệnh rẽ mà người đi thẳng: {100 * (np.abs(y_h[np.isin(cmd_v, (0, 2))]) <= 1).mean():.1f} %")
+    for ten, ts in CB.items():
+        best = T.chon(DV, ts)
+        lab = DV["lab"][r, best].astype(np.float32)
+        loai = L.phan_loai(cmd_v, y_h, vy[best], lab[:, 0], lab[:, 1], GAT, THANG)
+        th = L.tong_hop(loai, DV["P"][r, best], DV["P_nguoi"], len(r))
+        bo = np.isin(loai, L.LOAI_BO_RE)
+        tran = L.tran_chon_lai(DV["P"], T.top_k_idx(DV, ts), vy, cmd_v, bo, best, THANG)
+        kl = L.khoi_luong_khop(DV["lp_im"], vy, cmd_v, THANG)
+        dung = loai == L.LOAI[4]
+        p_dac = DV["p7"][r, best, 1].astype(np.float32)
+        VAL_KQ[ten] = {"tong_hop": th, "tran": tran, "p_im_khop_bo_re": float(kl[bo].mean()) if bo.any() else float("nan"),
+                       "p_im_khop_re_dung": float(kl[dung].mean()) if dung.any() else float("nan"),
+                       "dac7_bo_re": float(p_dac[bo].mean()) if bo.any() else float("nan"),
+                       "dac_nhan_bo_re": float(lab[bo, 1].mean()) if bo.any() else float("nan")}
+        v = VAL_KQ[ten]
+        print(f"\n== {ten}: {ts}")
+        for t, x in th.items():
+            print(f"   {t:26s} {so(x['so_canh']):>5s} {100 * x['ty_le']:6.1f}%  mất {x['mat']:+.2f}")
+        print(f"   ở {tran['so_canh_bo_re']} cảnh bỏ rẽ: top-{int(ts['top_k'])} có quỹ đạo khớp lệnh {100 * tran['top_k_co_quy_dao_khop_lenh']:.0f} %,"
+              f" khớp lệnh và tốt {100 * tran['top_k_co_quy_dao_khop_lenh_va_tot']:.0f} %"
+              f" (cả vocab: {100 * tran['vocab_co_quy_dao_khop_lenh_va_tot']:.0f} %)")
+        print(f"   p_im dồn vào quỹ đạo khớp lệnh: cảnh bỏ rẽ {v['p_im_khop_bo_re']:.2f} · cảnh rẽ đúng {v['p_im_khop_re_dung']:.2f}")
+        print(f"   ⑦ đoán DAC của quỹ đạo đã chọn (cảnh bỏ rẽ): {v['dac7_bo_re']:.2f} · nhãn DAC thật: {v['dac_nhan_bo_re']:.2f}")
+        print(f"   trần của bước 2 (chọn quỹ đạo khớp lệnh tốt nhất trong top-k ở mọi cảnh bỏ rẽ): {tran['tang']:+.2f} điểm")
+else:
+    print(f"không có {VAL}/diem_val.npz (chạy notebook 09) → bỏ phần val")
+""")
+o.md("""## Ô 10. Kết luận + lưu lên Drive
+Quy tắc (ngưỡng ghi rõ, có thể bàn lại):
+- trần "bỏ rẽ" trên navtest < 0.3 điểm → hiếm, **ghi vào hạn chế**, không cần bước 2;
+- ngược lại, nếu ở val ≥ 50 % cảnh bỏ rẽ có sẵn quỹ đạo khớp lệnh và tốt trong top-k và lệnh rẽ ít nhiễu (< 20 %)
+  → **nên làm bước 2** (thêm `w_cmd` vào công thức chọn, dò bằng kiểm định chéo như notebook 09);
+- nếu top-k ít khi có quỹ đạo đúng → lỗi ở ⑦, **chọn lại không đủ, cần train lại** (bước 3);
+- nếu "rẽ nhưng ra khỏi đường" mất nhiều điểm hơn "bỏ rẽ" → lỗi chính là **đặt xe lệch ngang khi rẽ**, không phải không nghe lệnh.""")
+o.code(r"""
+th = KQ[CHINH]["tong_hop"]
+MAT_BO_RE = sum(th[t]["mat"] for t in L.LOAI_BO_RE)
+MAT_LECH = th[L.LOAI[3]]["mat"]
+v = (VAL_KQ or {}).get("dò 09") or (VAL_KQ or {}).get("mặc định")
+SUA_DUOC = v["tran"]["top_k_co_quy_dao_khop_lenh_va_tot"] if v else float("nan")
+dong = [f"{TEN[CHINH]}: bỏ rẽ / rẽ ngược {so(sum(th[t]['so_canh'] for t in L.LOAI_BO_RE))} cảnh, trần {MAT_BO_RE:+.2f} điểm PDMS; "
+        f"rẽ nhưng ra khỏi đường {so(th[L.LOAI[3]]['so_canh'])} cảnh, trần {MAT_LECH:+.2f} điểm; lệnh rẽ nhiễu {100 * NHIEU:.0f} %"]
+if MAT_BO_RE < 0.3:
+    KET_LUAN = "BỎ RẼ HIẾM: ghi vào phần hạn chế, không cần bước 2"
+elif v is None:
+    KET_LUAN = "BỎ RẼ ĐÁNG KỂ, nhưng thiếu dữ liệu val (chạy notebook 09) để biết chọn lại có sửa được không"
+elif SUA_DUOC >= 0.5 and NHIEU < 0.2:
+    KET_LUAN = f"NÊN LÀM BƯỚC 2: {100 * SUA_DUOC:.0f} % cảnh bỏ rẽ (val) có sẵn quỹ đạo khớp lệnh và tốt trong top-k"
+elif SUA_DUOC < 0.5:
+    KET_LUAN = f"LỖI Ở ⑦: chỉ {100 * SUA_DUOC:.0f} % cảnh bỏ rẽ có quỹ đạo đúng trong top-k → chọn lại không đủ, cần train lại (bước 3)"
+else:
+    KET_LUAN = f"CÓ THỂ THỬ BƯỚC 2 NHƯNG RỦI RO: lệnh rẽ nhiễu {100 * NHIEU:.0f} %, kiểm định chéo sẽ quyết định"
+if MAT_LECH > MAT_BO_RE:
+    dong.append("lưu ý: 'rẽ nhưng ra khỏi đường' mất nhiều điểm hơn 'bỏ rẽ' → lỗi chính khi rẽ là đặt xe lệch ngang, "
+                "điều kiện khớp lệnh không sửa được phần này")
+print("\n".join(dong)); print("==>", KET_LUAN)
+
+ket_qua = {"run": RUN, "gat": GAT, "thang": THANG, "so_canh": N, "lenh_nhieu": NHIEU, "bang_lenh": B.tolist(),
+           "navtest": {m: {k: x for k, x in KQ[m].items() if k != "loai"} for m in PA},
+           "val": VAL_KQ, "ket_luan": KET_LUAN, "ghi_chu": dong}
+json.dump(ket_qua, open(f"{OUT}/ket_qua_bo_re.json", "w"), ensure_ascii=False, indent=1,
+          default=lambda x: x.item() if hasattr(x, "item") else str(x))
+r = rclone("copy", OUT, DST)
+print("đã lưu" if r.returncode == 0 else r.stderr[-500:], DST)
+""")
+o.save("11_do_bo_re.ipynb", gpu=False)
