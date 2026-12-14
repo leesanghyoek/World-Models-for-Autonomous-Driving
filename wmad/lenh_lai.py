@@ -30,6 +30,21 @@ def phia(cmd):
     return np.select([cmd == 0, cmd == 2], [1.0, -1.0], 0.0)
 
 
+def ma_tran_khop(ego, vocab_y4, thang=THANG):
+    """[N, 256] bool: quỹ đạo vocab lệch ≥ thang m về phía lệnh rẽ sau 4 s (cảnh lệnh thẳng / không rõ: toàn False).
+    Giống WorldModelPlanner.khop_lenh (torch) để numpy và mô hình chọn như nhau."""
+    ego = np.asarray(ego, np.float32)
+    s = ego[:, 4] - ego[:, 6]                                     # +1 lệnh trái, −1 lệnh phải (đúng như torch)
+    return s[:, None] * np.asarray(vocab_y4, np.float32)[None, :] >= thang
+
+
+def du_phong_mac_dinh(cmd, y4_chon, y4_mac_dinh, thang=THANG):
+    """Quy tắc dự phòng (notebook 12): lệnh rẽ, quỹ đạo đang chọn KHÔNG khớp lệnh mà quỹ đạo của công thức mặc định
+    (λ = 1, mọi w = 1) khớp lệnh → dùng quỹ đạo mặc định. → mask [N] các cảnh cần đổi. Không dùng nhãn."""
+    s = phia(cmd)
+    return (s != 0) & (s * y4_chon < thang) & (s * y4_mac_dinh >= thang)
+
+
 def kieu_nguoi(y4, gat=GAT, nhe=NHE):
     """Độ lệch ngang 4 s của người lái → chỉ số trong NGUOI."""
     return np.select([y4 > gat, y4 > nhe, y4 >= -nhe, y4 >= -gat], [0, 1, 2, 3], 4)

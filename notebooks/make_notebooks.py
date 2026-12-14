@@ -1,6 +1,7 @@
-"""Sinh 11 notebook Kaggle: 01 chuẩn bị dữ liệu, 02 train, 03 dự đoán navtest, 04 chấm navsim v1, 05 video, 06 chấm navsim v2,
+"""Sinh 12 notebook Kaggle: 01 chuẩn bị dữ liệu, 02 train, 03 dự đoán navtest, 04 chấm navsim v1, 05 video, 06 chấm navsim v2,
 07 minh hoạ v1 + v2, 08 so sánh hai lần train (1 cam / 3 cam) bằng số liệu + video, 09 dò trọng số chọn quỹ đạo (không train lại),
-10 video benchmark của mô hình cuối, 11 đo lỗi "bỏ rẽ" (lệnh rẽ mà mô hình đi thẳng).
+10 video benchmark của mô hình cuối, 11 đo lỗi "bỏ rẽ" (lệnh rẽ mà mô hình đi thẳng), 12 thêm điều kiện khớp lệnh
+vào công thức chọn (dò trên val, không train lại).
 
 Chạy:  python3 notebooks/make_notebooks.py     (kiểm tra cú pháp từng ô code)
 Sửa nội dung ô thì sửa ở đây rồi chạy lại, không sửa tay file .ipynb.
@@ -576,6 +577,8 @@ Trong `du_doan.npz` có 5 phương án, mỗi cái `[N, 8, 3]`:
 `mo_hinh_lam0` (chỉ ⑦), `mo_hinh_lam1`, `mo_hinh_lam2` (⑦ + ⑥), `nguoi_lai` (quỹ đạo thật, để **kiểm tra bộ chấm**: phải ra ≈ 94.8),
 `van_toc_khong_doi` (mốc của navsim, phải ra ≈ 20.6). Nếu đã chạy notebook 09 và `TRONG_SO = True`: thêm `mo_hinh_ts`
 (cùng mô hình, công thức chọn đã dò trên val: `gdrive:navsim_eval/chon_trong_so/<RUN>/trong_so_chon.json`).
+Nếu đã chạy notebook 12 và `LENH = True`: thêm `mo_hinh_lenh` (công thức chọn có điều kiện khớp lệnh lái,
+`…/chon_trong_so/<RUN>/quy_tac_lenh/quy_tac_lenh.json`). Thêm mảng `lenh` [N] (0 trái, 1 thẳng, 2 phải, 3 không rõ) để đếm bỏ rẽ.
 
 **Chuẩn bị:** Accelerator **GPU T4** (CPU cũng chạy được, chậm hơn), Internet **On**, secret `RCLONE_CONF`. Khoảng 20–30 phút.
 """)
@@ -591,6 +594,7 @@ CKPT = "best.pt"
 LAMS = [0.0, 1.0, 2.0]
 KIEM_TRA_ANH = True               # thêm 2 phương án kiểm tra: ảnh của cảnh khác / ảnh bằng 0 (λ = 1) → mô hình có thật sự nhìn ảnh?
 TRONG_SO = True                   # thêm phương án mo_hinh_ts: công thức chọn đã dò ở notebook 09 (bỏ qua nếu chưa chạy 09)
+LENH = True                       # thêm phương án mo_hinh_lenh: quy tắc khớp lệnh của notebook 12 (bỏ qua nếu chưa chạy 12)
 NAVSIM_REF = "v1.1"
 NAVTEST_YAML = (f"https://raw.githubusercontent.com/autonomousvision/navsim/{{NAVSIM_REF}}/navsim/planning/script/config/"
                 "common/train_test_split/scene_filter/navtest.yaml")
@@ -699,7 +703,7 @@ CV = constant_velocity(EGO)
 vi_tri = {r["token"]: i for i, r in enumerate(SEL)}
 co = np.array([t in vi_tri for t in TOK])
 j = np.array([vi_tri[t] for t in TOK[co]])
-KQ = {"token": TOK, "nguoi_lai": GT, "van_toc_khong_doi": CV}
+KQ = {"token": TOK, "nguoi_lai": GT, "van_toc_khong_doi": CV, "lenh": EGO[:, 4:8].argmax(1).astype(np.int8)}
 for l in LAMS:
     a = CV.copy()
     a[co] = P[f"lam{l:g}"][j]
@@ -732,9 +736,31 @@ if TRONG_SO:
         print(f"mo_hinh_ts: khác mo_hinh_lam1 ở {(np.abs(a - KQ['mo_hinh_lam1']).max((1, 2)) > 1e-3).mean():.1%} cảnh")
     else:
         print("chưa có trong_so_chon.json của", RUN, "→ bỏ mo_hinh_ts (chạy notebook 09 trước nếu muốn)")
+QL = None
+if LENH:
+    from wmad.predict import dung_trong_so
+    from wmad import lenh_lai as L
+    if rclone("copyto", f"gdrive:navsim_eval/chon_trong_so/{RUN}/quy_tac_lenh/quy_tac_lenh.json", "/tmp/quy_tac_lenh.json").returncode == 0:
+        QL = json.load(open("/tmp/quy_tac_lenh.json"))
+        print("quy tắc khớp lệnh của notebook 12:", QL["ten"], QL["trong_so"], "| dự phòng mặc định:", QL["du_phong_mac_dinh"])
+        print("   ", QL["ket_luan"])
+        if (QL["ckpt"], QL["epoch"]) != (CKPT, EPOCH):
+            print(f"⚠ notebook 12 dò trên {QL['ckpt']} epoch {QL['epoch']}, ở đây là {CKPT} epoch {EPOCH}: nên chạy lại 09 và 12")
+        with dung_trong_so(model, QL["trong_so"]) as lam_l:
+            p = predict(model, FR, RT, RTM, np.stack([r["ego"] for r in SEL]), (lam_l,), dev=dev, log_every=0, ok=OK)[f"lam{lam_l:g}"]
+        a = CV.copy(); a[co] = p[j]
+        if QL["du_phong_mac_dinh"]:      # R1: quỹ đạo không khớp lệnh mà quỹ đạo mặc định (λ = 1) khớp → dùng quỹ đạo mặc định
+            m = L.du_phong_mac_dinh(KQ["lenh"], a[:, -1, 1], KQ["mo_hinh_lam1"][:, -1, 1], QL["thang"])
+            a[m] = KQ["mo_hinh_lam1"][m]
+            print(f"dự phòng mặc định: đổi {m.sum()} cảnh")
+        KQ["mo_hinh_lenh"] = a
+        if "mo_hinh_ts" in KQ:
+            print(f"mo_hinh_lenh: khác mo_hinh_ts ở {(np.abs(a - KQ['mo_hinh_ts']).max((1, 2)) > 1e-3).mean():.1%} cảnh")
+    else:
+        print("chưa có quy_tac_lenh.json của", RUN, "→ bỏ mo_hinh_lenh (chạy notebook 12 trước nếu muốn)")
 print(f"{(~co).sum()} cảnh không có đặc trưng → dùng vận tốc không đổi")
 for k, v in KQ.items():
-    if k != "token":
+    if k != "token" and v.ndim == 3:
         print(f"  {k:18s}", {kk: round(vv, 2) for kk, vv in l2_report(v, GT).items()})
 ''')
 c.md("## Ô 10. Ghi kết quả lên Drive")
@@ -743,7 +769,8 @@ os.makedirs(f"{WORK}/out", exist_ok=True)
 np.savez_compressed(f"{WORK}/out/du_doan.npz", **KQ)
 info = {"run": RUN, "ckpt": CKPT, "epoch": EPOCH, "cams": CAMS, "feat_ver": FEAT_VER, "navsim_ref": NAVSIM_REF, "so_canh": int(len(TOK)),
         "so_token_yaml": len(TOKENS), "canh_khong_dac_trung": int((~co).sum()), "tm05_dung_tam_khung_t": int(N_THAY),
-        "phuong_an": [k for k in KQ if k != "token"], "trong_so_ts": TS["trong_so"] if TS else None}
+        "phuong_an": [k for k, v in KQ.items() if v.ndim == 3], "trong_so_ts": TS["trong_so"] if TS else None,
+        "quy_tac_lenh": {k: QL[k] for k in ("ten", "trong_so", "du_phong_mac_dinh", "thang")} if QL else None}
 json.dump(info, open(f"{WORK}/out/thong_tin.json", "w"), ensure_ascii=False, indent=1)
 r = rclone("copy", f"{WORK}/out", DST)
 print("đã ghi" if r.returncode == 0 else r.stderr[-500:], DST, rclone("lsf", DST).stdout.split())
@@ -1049,6 +1076,40 @@ for run in RUNS:
         lo, hi = ci(d[mk])
         print(f"   {ten:40s} {mk.sum():6d} {100 * B[mk, 4].mean():9.1f} {100 * A[mk, 4].mean():6.1f} {100 * d[mk].mean():+7.2f}  "
               f"[{lo:+.1f}, {hi:+.1f}]  {100 * (A[mk, 0] - B[mk, 0]).mean():+6.2f}")
+''')
+d.md("""## Ô 14. Điều kiện khớp lệnh (notebook 12) có giúp trên navtest không
+Chỉ chạy khi `du_doan.npz` có `mo_hinh_lenh` (notebook 03 với `LENH = True`). So **từng cảnh** `mo_hinh_lenh` − `mo_hinh_ts`
+(cùng mô hình, chỉ khác điều kiện lệnh; với R3 khác cả bộ trọng số) và đếm lại lỗi khi rẽ như notebook 11
+(cảnh rẽ gắt có lệnh: lệnh trái/phải và người lái lệch > 5 m về phía đó; bỏ rẽ = mô hình lệch < 2 m về phía lệnh).""")
+d.code(r'''
+GAT_, THANG_ = 5.0, 2.0
+for run in RUNS:
+    if not os.path.exists(f"/tmp/ket_qua/{run}/mo_hinh_lenh.csv"):
+        print(f"{run}: chưa có mo_hinh_lenh (chạy notebook 12, rồi notebook 03 với LENH = True)")
+        continue
+    pr = np.load(f"/tmp/pred_{run}.npz", allow_pickle=False)
+    tok = pr["token"].tolist()
+    goc_ = "mo_hinh_ts" if os.path.exists(f"/tmp/ket_qua/{run}/mo_hinh_ts.csv") else "mo_hinh_lam1"
+    A = doc_csv(f"/tmp/ket_qua/{run}/mo_hinh_lenh.csv", tok)
+    for m in (goc_, "mo_hinh_lam1"):
+        B = doc_csv(f"/tmp/ket_qua/{run}/{m}.csv", tok)
+        d = A[:, 4] - B[:, 4]
+        lo, hi = ci(d)
+        doi = np.abs(pr["mo_hinh_lenh"] - pr[m]).max((1, 2)) > 1e-3
+        print(f"== {run}: mo_hinh_lenh {100 * A[:, 4].mean():.2f} − {m} {100 * B[:, 4].mean():.2f} = {100 * d.mean():+.2f} "
+              f"(95 %: {lo:+.2f} … {hi:+.2f}) | đổi lựa chọn {doi.mean():.1%} cảnh: {(d[doi] > 0.01).sum()} tốt hơn, "
+              f"{(d[doi] < -0.01).sum()} kém hơn | NC {100 * (A[:, 0] - B[:, 0]).mean():+.2f}, DAC {100 * (A[:, 1] - B[:, 1]).mean():+.2f}, "
+              f"EP {100 * (A[:, 3] - B[:, 3]).mean():+.2f}")
+    if "lenh" in pr.files:
+        s_ = np.select([pr["lenh"] == 0, pr["lenh"] == 2], [1.0, -1.0], 0.0)
+        re_ = (s_ != 0) & (s_ * pr["nguoi_lai"][:, -1, 1] > GAT_)
+        print(f"   {re_.sum()} cảnh rẽ gắt có lệnh:")
+        for m in ("mo_hinh_lam1", goc_, "mo_hinh_lenh"):
+            dd = s_ * pr[m][:, -1, 1]
+            S = doc_csv(f"/tmp/ket_qua/{run}/{m}.csv", tok)
+            print(f"   {m:14s} bỏ rẽ {(re_ & (np.abs(dd) < THANG_)).sum():4d} · rẽ ngược {(re_ & (dd <= -THANG_)).sum():4d} · "
+                  f"rẽ nhưng ra khỏi đường {(re_ & (dd >= THANG_) & (S[:, 0] > 0) & (S[:, 1] == 0)).sum():4d} · "
+                  f"PDMS ở cảnh rẽ gắt {100 * S[re_, 4].mean():5.1f}")
 ''')
 d.save("04_cham_diem_navsim.ipynb", gpu=False)
 
@@ -3480,3 +3541,307 @@ r = rclone("copy", OUT, DST)
 print("đã lưu" if r.returncode == 0 else r.stderr[-500:], DST)
 """)
 o.save("11_do_bo_re.ipynb", gpu=False)
+
+
+# ============================================================================= 12. điều kiện khớp lệnh trong công thức chọn
+u = NB()
+u.md(r"""
+# 12. Thêm điều kiện "khớp lệnh" vào công thức chọn quỹ đạo (Kaggle, CPU), không train lại
+
+Notebook 11 cho thấy trên navtest:
+- công thức đã dò ở notebook 09 (`mo_hinh_ts`: w_DAC = 24, λ = 16, …) **bỏ rẽ** ở 227 cảnh, công thức mặc định (mọi w = 1, λ = 1)
+  chỉ 77 cảnh; đổi lại nó giảm lỗi "rẽ nhưng ra khỏi đường" (179 → 116) nên tổng PDMS vẫn tăng;
+- ở val, phần lớn cảnh bỏ rẽ có sẵn quỹ đạo khớp lệnh trong top-16.
+
+Notebook này dùng **lại** `diem_val.npz` của notebook 09 (⑦ và ⑥ đã chấm cả 256 quỹ đạo của mỗi cảnh val, kèm điểm nhãn xấp xỉ),
+nên mọi phép thử chỉ là numpy trên CPU. Trả lời 2 câu:
+
+1. **Bỏ rẽ tăng vì λ hay vì w_DAC?** Đổi từng thứ một (trong mẫu, chỉ để so tương đối).
+2. **Thêm điều kiện khớp lệnh có tăng PDMS không?** Ba quy tắc, đều **không dùng nhãn** lúc chạy (chỉ dùng lệnh lái và quỹ đạo):
+
+| Quy tắc | Làm gì |
+|---|---|
+| **R1. dự phòng mặc định** | lệnh rẽ, quỹ đạo đang chọn không khớp lệnh, mà quỹ đạo của công thức mặc định khớp lệnh → dùng quỹ đạo mặc định |
+| **R2. chỉ chọn trong ứng viên khớp lệnh** | nếu top-k có quỹ đạo khớp lệnh thì chỉ chọn trong các quỹ đạo đó |
+| **R3. thưởng khớp lệnh** | `Score += w_cmd · khớp_lệnh` trước khi lấy top-k; `w_cmd` dò cùng các trọng số khác |
+
+"Khớp lệnh" = quỹ đạo lệch ≥ `THANG` = 2 m về phía lệnh sau 4 s (giống notebook 11). Cảnh lệnh thẳng không bị ảnh hưởng.
+
+**So sánh trung thực:** mốc là "dò lại không có điều kiện lệnh" (như notebook 09), tính bằng **kiểm định chéo theo log**:
+mỗi phần val được chọn bằng bộ trọng số dò trên các log khác. Quy tắc nào có mức tăng ngoài mẫu với khoảng tin cậy 95 % nằm
+hẳn trên 0 thì mới đáng mang sang navtest. Lệnh lái nhiễu (≈ 19 % lệnh rẽ ở val mà người lái đi thẳng) nên quy tắc có thể **hại**:
+kiểm định chéo sẽ cho thấy.
+
+**Bước tiếp theo** nếu Ô 10 báo NÊN THỬ: notebook 03 với `LENH = True` (thêm `mo_hinh_lenh`, cần GPU), rồi notebook 04 (Ô 14).
+
+**Chuẩn bị:** Accelerator **None (CPU)**, Internet **On**, secret `RCLONE_CONF`. Đã chạy notebook 09. Khoảng 10–15 phút
+(chạy thử mô hình giả ≈ 3 phút, kiểm định chéo ≈ vài phút). Ra: `/kaggle/working/quy_tac_lenh/` và
+`gdrive:navsim_eval/chon_trong_so/<RUN>/quy_tac_lenh/`.
+""")
+u.md("## Ô 1. Cấu hình")
+u.code(rf"""
+import os, re, io, sys, json, time, glob, shutil, zipfile, tarfile, subprocess
+import numpy as np
+
+REPO = "{REPO}"
+RUN = "f3_v1"
+THANG = 2.0                       # quỹ đạo lệch ≥ THANG m về phía lệnh (4 s) = khớp lệnh
+GAT = 5.0                         # người lái lệch > GAT m = cảnh rẽ gắt (để đếm bỏ rẽ, giống notebook 11)
+SO_PHAN = 4                       # kiểm định chéo: 4 phần theo log (giống notebook 09)
+VONG = 3                          # số vòng dò từng trọng số
+LUOI_THEM = {{}}                    # mở rộng lưới nếu báo "chạm biên", vd. {{"w_cmd": [0, 1, 4, 16, 64, 128]}}
+TANG_DANG_KE = 0.1                # điểm PDMS: tăng ít hơn mức này thì không đáng chạy lại notebook 03 (GPU) + 04
+CHAY_THU = True                   # Ô 5: kiểm tra mô hình (torch) chọn giống numpy khi bật điều kiện lệnh
+VAL = f"gdrive:navsim_eval/chon_trong_so/{{RUN}}"
+DST = f"{{VAL}}/quy_tac_lenh"
+RCLONE, CONF = "/tmp/rclone", "/tmp/rclone.conf"
+CODE = "/tmp/code"
+WORK = "/tmp/lenh"
+OUT = "/kaggle/working/quy_tac_lenh" if os.path.isdir("/kaggle/working") else f"{{WORK}}/out"
+for d in (WORK, OUT):
+    os.makedirs(d, exist_ok=True)
+print("run:", RUN, "| ra:", OUT, "→", DST)
+""")
+u.md("## Ô 2. Cài rclone")
+u.code(RCLONE_CELL)
+u.md(CONF_MD)
+u.code(CONF_CELL)
+u.md("## Ô 4. Lấy code từ GitHub")
+u.code(REPO_CELL + r"""
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from wmad import chon_trong_so as T
+from wmad import lenh_lai as L
+from IPython.display import Image as IImage, display
+so = lambda n: f"{n:,}".replace(",", " ")
+""")
+u.md("""## Ô 5. Chạy thử: mô hình (torch) chọn giống numpy khi bật điều kiện lệnh
+Notebook 03 áp quy tắc bằng mô hình thật (`dung_trong_so` + `model.infer` / `model.select`), còn notebook này dò bằng numpy.
+Hai bên phải chọn **cùng** quỹ đạo. Thử trên mô hình khởi tạo ngẫu nhiên + 64 cảnh giả (CPU). Mong đợi: `Chạy thử thành công.`""")
+u.code(r"""
+if CHAY_THU:
+    import torch
+    from torch.utils.data import DataLoader
+    from wmad.config import Cfg
+    from wmad.data import SceneData
+    from wmad.fake import make_fake_root
+    from wmad.train import build_model
+    from wmad.predict import dung_trong_so
+    t = time.time()
+    dev = torch.device("cpu")
+    torch.manual_seed(0)
+    root = make_fake_root("/tmp/fake12", n=64, cams=("CAM_F0",))
+    m0 = build_model(Cfg(cams=("CAM_F0",)), root, dev).eval()
+    ds0 = SceneData(root, m0.cfg, "val")
+    D0 = T.chuan_bi(T.diem_tat_ca(m0, DataLoader(ds0, 16), dev, log_every=0), THANG)
+    co_re = D0["khop"].any(1)
+    print(f"{len(ds0)} cảnh giả, {co_re.sum()} cảnh có quỹ đạo khớp lệnh rẽ trong vocab | numpy mặc định trùng model.select: "
+          f"{(T.chon(D0, T.MAC_DINH) == D0['chon_goc']).mean():.0%}")
+    for ts0 in ({**T.MAC_DINH, "w_cmd": 4.0, "thang": THANG}, {**T.MAC_DINH, "du_phong": True, "top_k": 8, "thang": THANG},
+                {**T.MAC_DINH, "w_DAC": 8.0, "lam": 4.0, "w_cmd": 2.0, "du_phong": True, "thang": THANG}):
+        chon_m = []
+        with dung_trong_so(m0, ts0) as lam0:
+            for b in DataLoader(ds0, 16):
+                res = m0.infer(b["img"], b["ego"])
+                chon_m.append(m0.select(res, lam0)[0].numpy())
+        chon_m = np.concatenate(chon_m)
+        chon_n = T.chon(D0, ts0)
+        doi = (chon_n != T.chon(D0, T.MAC_DINH)).sum()
+        print(f"   {ts0} → torch trùng numpy {(chon_m == chon_n).mean():.0%} ({doi} cảnh đổi so với mặc định)")
+        assert (chon_m == chon_n).mean() >= 0.95, "torch chọn khác numpy: kiểm tra wmad/model.py (khop_lenh, infer, select)"
+    assert not any(hasattr(m0, k) for k in ("w_cmd", "du_phong", "thang")), "dung_trong_so không trả lại mô hình như cũ"
+    del m0, D0
+    print(f"Chạy thử thành công. ({time.time() - t:.0f} s)")
+""")
+u.md("""## Ô 6. Dữ liệu val của notebook 09
+`diem_val.npz` (điểm của cả 256 quỹ đạo mỗi cảnh) và `trong_so_chon.json` (công thức mặc định + bộ đã dò).
+Kiểm tra: numpy chọn với công thức mặc định trùng `model.select` (≥ 98 %, như notebook 09).""")
+u.code(r"""
+for f in ("diem_val.npz", "trong_so_chon.json"):
+    assert rclone("copyto", f"{VAL}/{f}", f"{WORK}/{f}").returncode == 0, f"thiếu {VAL}/{f}: chạy notebook 09"
+Z = np.load(f"{WORK}/diem_val.npz", allow_pickle=False)
+LOGS = Z["log"]
+D = T.chuan_bi({k: Z[k] for k in Z.files if k not in ("token", "log")}, THANG)
+J = json.load(open(f"{WORK}/trong_so_chon.json"))
+GOC, TS09 = J["mac_dinh"], J["trong_so"]
+LUOI = {**T.LUOI, **{k: v for k, v in (J.get("luoi") or {}).items()}, **{k: v for k, v in LUOI_THEM.items() if k != "w_cmd"}}
+LUOI_L = {**LUOI, **T.LUOI_LENH, **{k: v for k, v in LUOI_THEM.items() if k == "w_cmd"}}
+N = len(LOGS)
+r = np.arange(N)
+CMD = L.lenh(D["ego"])
+YH = D["gt"][:, -1, 1].astype(np.float32)
+VY = D["vocab"][:, -1, 1].astype(np.float32)
+RE = L.canh_re(CMD, YH, GAT)
+NHIEU = np.isin(CMD, (0, 2)) & (np.abs(YH) <= 1)
+print(f"val: {so(N)} cảnh, {len(np.unique(LOGS))} log | {RUN} {J['ckpt']} epoch {J['epoch']}")
+print(f"lệnh rẽ: {so(int(np.isin(CMD, (0, 2)).sum()))} cảnh, trong đó người lái đi thẳng {so(int(NHIEU.sum()))} "
+      f"({100 * NHIEU.sum() / max(1, np.isin(CMD, (0, 2)).sum()):.1f} %) | cảnh rẽ gắt có lệnh: {so(int(RE.sum()))}")
+print(f"numpy mặc định trùng model.select: {(T.chon(D, GOC) == D['chon_goc']).mean():.2%}")
+print("mặc định:", GOC)
+print("dò 09:   ", TS09)
+
+def chi_so(b):
+    # các số so sánh của một lựa chọn b [N] (chỉ số vocab): PDMS xấp xỉ, NC, DAC, đếm loại lỗi khi rẽ (giống notebook 11)
+    lab = D["lab"][r, b].astype(np.float32)
+    loai = L.phan_loai(CMD, YH, VY[b], lab[:, 0], lab[:, 1], GAT, THANG)
+    return {"PDMS": 100 * float(D["P"][r, b].mean()), "NC": 100 * float(lab[:, 0].mean()), "DAC": 100 * float(lab[:, 1].mean()),
+            "bỏ rẽ": int((loai == L.LOAI[0]).sum()), "rẽ ngược": int((loai == L.LOAI[1]).sum()),
+            "ra khỏi đường": int((loai == L.LOAI[3]).sum()), "tự rẽ": int(L.tu_re(CMD, YH, VY[b]).sum())}
+
+COT = ["PDMS", "NC", "DAC", "bỏ rẽ", "rẽ ngược", "ra khỏi đường", "tự rẽ"]
+def in_bang(dong, rong=44):
+    print(f"   {'':{rong}s}" + "".join(f"{c:>14s}" for c in COT))
+    for ten, m in dong.items():
+        print(f"   {ten:{rong}s}" + "".join(f"{m[c]:14.2f}" if isinstance(m[c], float) else f"{m[c]:14d}" for c in COT))
+""")
+u.md("""## Ô 7. Bỏ rẽ tăng vì λ hay vì w_DAC? (trong mẫu)
+Đổi **một** thứ mỗi lần giữa công thức mặc định và bộ dò 09. Số trong mẫu (bộ 09 dò trên chính các cảnh này) nên chỉ dùng
+để so tương đối giữa các dòng. Hình: giữ bộ 09, quét λ (trái) và w_DAC (phải); đường đỏ = PDMS, cột xám = số cảnh bỏ rẽ + rẽ ngược.""")
+u.code(r"""
+CAU_HINH = {"mặc định": GOC,
+            f"mặc định, λ = {TS09['lam']:g}": {**GOC, "lam": TS09["lam"]},
+            f"mặc định, w_DAC = {TS09['w_DAC']:g}": {**GOC, "w_DAC": TS09["w_DAC"]},
+            "dò 09": TS09,
+            f"dò 09, λ = {GOC['lam']:g}": {**TS09, "lam": GOC["lam"]},
+            f"dò 09, w_DAC = {GOC['w_DAC']:g}": {**TS09, "w_DAC": GOC["w_DAC"]}}
+TACH = {ten: chi_so(T.chon(D, ts)) for ten, ts in CAU_HINH.items()}
+in_bang(TACH)
+bo = lambda m: m["bỏ rẽ"] + m["rẽ ngược"]
+d_lam = bo(TACH["dò 09"]) - bo(TACH[f"dò 09, λ = {GOC['lam']:g}"])
+d_dac = bo(TACH["dò 09"]) - bo(TACH[f"dò 09, w_DAC = {GOC['w_DAC']:g}"])
+NGUYEN_NHAN = ("λ lớn (⑥ lấn át)" if d_lam > 1.5 * max(d_dac, 0) else "w_DAC lớn (⑦ quá sợ ra khỏi đường)" if d_dac > 1.5 * max(d_lam, 0)
+               else "cả λ và w_DAC")
+print(f"\nbỏ dần từng thay đổi khỏi bộ 09: trả λ về {GOC['lam']:g} bớt {d_lam} cảnh bỏ rẽ / rẽ ngược, "
+      f"trả w_DAC về {GOC['w_DAC']:g} bớt {d_dac} cảnh → nguyên nhân chính: {NGUYEN_NHAN}")
+
+fig, axs = plt.subplots(1, 2, figsize=(14, 4.2))
+for ax, k in zip(axs, ("lam", "w_DAC")):
+    vals = LUOI[k]
+    M = [chi_so(T.chon(D, {**TS09, k: v})) for v in vals]
+    x = np.arange(len(vals))
+    ax.bar(x, [bo(m) for m in M], color="#adb5bd", label="bỏ rẽ + rẽ ngược (cảnh)")
+    ax.set_xticks(x); ax.set_xticklabels([f"{v:g}" for v in vals]); ax.set_xlabel(k + " (các trọng số khác giữ như dò 09)")
+    ax.axvline(vals.index(TS09[k]), color="#1f8a5b", lw=1.5, label="dò 09")
+    ax2 = ax.twinx()
+    ax2.plot(x, [m["PDMS"] for m in M], "o-", color="#c0392b", label="PDMS xấp xỉ (val, trong mẫu)")
+    ax.set_ylabel("số cảnh"); ax2.set_ylabel("PDMS")
+    h1, l1 = ax.get_legend_handles_labels(); h2, l2 = ax2.get_legend_handles_labels()
+    ax.legend(h1 + h2, l1 + l2, fontsize=8, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3, frameon=False)
+plt.tight_layout(); plt.savefig(f"{OUT}/tach_nguyen_nhan.png", dpi=100); plt.close()
+display(IImage(f"{OUT}/tach_nguyen_nhan.png", width=1100))
+""")
+u.md("""## Ô 8. Ba quy tắc khớp lệnh, kiểm định chéo theo log
+- **A. dò lại, không lệnh**: như notebook 09 (mốc so sánh, ngoài mẫu).
+- **R1**, **R2**: dùng bộ trọng số của A trong từng phần, thêm quy tắc (không dò gì thêm).
+- **R3**: dò lại các trọng số **cùng với** `w_cmd`.
+
+Cột "chênh": PDMS ngoài mẫu của quy tắc − của A, khoảng tin cậy 95 % bootstrap theo log. "đổi": % cảnh đổi lựa chọn so với A;
+"đổi ở cảnh lệnh nhiễu": trong các cảnh đổi, bao nhiêu cảnh lệnh rẽ mà người lái đi thẳng (đổi ở đó thường là hại).""")
+u.code(r"""
+t = time.time()
+PHAN = T.chia_theo_log(LOGS, SO_PHAN)
+GOC0 = {**GOC, "w_cmd": 0.0}
+OOF = {}
+OOF["A. dò lại, không lệnh"], BO_A = T.kiem_dinh_cheo(D, PHAN, goc=GOC, luoi=LUOI, vong=VONG)
+a = OOF["A. dò lại, không lệnh"]
+r1, r2 = a.copy(), a.copy()
+for b in BO_A:
+    te = np.nonzero(PHAN == b["phan"])[0]
+    b_md = T.chon(D, GOC, te)
+    m = L.du_phong_mac_dinh(CMD[te], VY[a[te]], VY[b_md], THANG)
+    r1[te[m]] = b_md[m]
+    r2[te] = T.chon(D, {**b["trong_so"], "du_phong": True}, te)
+OOF["R1. dự phòng mặc định"], OOF["R2. chỉ chọn ứng viên khớp lệnh"] = r1, r2
+OOF["R3. thưởng khớp lệnh (dò w_cmd)"], BO_R3 = T.kiem_dinh_cheo(D, PHAN, goc=GOC0, luoi=LUOI_L, vong=VONG)
+print(f"kiểm định chéo: {time.time() - t:.0f} s | w_cmd dò được ở từng phần (R3): {[b['trong_so']['w_cmd'] for b in BO_R3]}")
+
+P_A = T.pdms_tung_canh(D, a)
+KQ = {}
+for ten, b in OOF.items():
+    d = T.pdms_tung_canh(D, b) - P_A
+    lo, hi = 100 * T.ci_theo_log(d, LOGS)
+    doi = b != a
+    KQ[ten] = {**chi_so(b), "chenh": 100 * float(d.mean()), "ci95": [float(lo), float(hi)], "doi": float(doi.mean()),
+               "doi_tot": int((d[doi] > 0.01).sum()), "doi_kem": int((d[doi] < -0.01).sum()),
+               "doi_lenh_nhieu": int((doi & NHIEU).sum()), "so_doi": int(doi.sum())}
+print("\nngoài mẫu (mỗi cảnh được chọn bằng trọng số dò trên các log khác):")
+in_bang(KQ)
+print(f"\n   {'':44s} {'chênh':>7s}  {'95 %':>17s}  {'đổi':>6s}  tốt hơn / kém hơn  đổi ở cảnh lệnh nhiễu")
+for ten, k in KQ.items():
+    if ten.startswith("A."):
+        continue
+    print(f"   {ten:44s} {k['chenh']:+7.2f}  [{k['ci95'][0]:+6.2f}, {k['ci95'][1]:+6.2f}]  {100 * k['doi']:5.1f}%  "
+          f"{k['doi_tot']:7d} / {k['doi_kem']:<7d}  {k['doi_lenh_nhieu']:5d} / {k['so_doi']}")
+print(f"\nđể tham khảo, dò 09 trong mẫu: PDMS {chi_so(T.chon(D, TS09))['PDMS']:.2f} (lạc quan hơn A vì dò và chấm cùng cảnh)")
+""")
+u.md("""## Ô 9. Hình: mức tăng ngoài mẫu của từng quy tắc
+Thanh = chênh PDMS so với A, vạch = khoảng tin cậy 95 %. Vạch cắt qua 0 = chưa phân biệt được với nhiễu.""")
+u.code(r"""
+ten_r = [t for t in KQ if not t.startswith("A.")]
+fig, axs = plt.subplots(1, 2, figsize=(14, 3.8))
+y = np.arange(len(ten_r))
+c = np.array([KQ[t]["chenh"] for t in ten_r])
+ci_ = np.array([KQ[t]["ci95"] for t in ten_r])
+axs[0].barh(y, c, color=["#1f8a5b" if lo > 0 else "#868e96" for lo in ci_[:, 0]])
+axs[0].errorbar(c, y, xerr=[c - ci_[:, 0], ci_[:, 1] - c], fmt="none", ecolor="#212529", capsize=4)
+axs[0].axvline(0, color="#212529", lw=0.8)
+axs[0].set_yticks(y); axs[0].set_yticklabels(ten_r); axs[0].invert_yaxis()
+axs[0].set_xlabel("chênh PDMS so với A (điểm, ngoài mẫu)")
+ten_all = list(KQ)
+x = np.arange(len(ten_all))
+for i, (k, mau) in enumerate((("bỏ rẽ", "#c0392b"), ("rẽ ngược", "#e67700"), ("ra khỏi đường", "#1f6fb4"))):
+    axs[1].bar(x + (i - 1) * 0.27, [KQ[t][k] for t in ten_all], 0.27, color=mau, label=k)
+axs[1].set_xticks(x); axs[1].set_xticklabels([t.split(".")[0] for t in ten_all])
+axs[1].set_ylabel("số cảnh (cảnh rẽ gắt có lệnh, val)"); axs[1].legend(fontsize=8)
+plt.tight_layout(); plt.savefig(f"{OUT}/so_sanh_quy_tac.png", dpi=100); plt.close()
+display(IImage(f"{OUT}/so_sanh_quy_tac.png", width=1100))
+""")
+u.md("""## Ô 10. Kết luận + ghi `quy_tac_lenh.json` lên Drive
+Chọn quy tắc có mức tăng ngoài mẫu lớn nhất. **NÊN THỬ** trên navtest khi khoảng tin cậy nằm hẳn trên 0 **và** mức tăng
+≥ `TANG_DANG_KE` (0.1 điểm). Tăng thật nhưng nhỏ hơn thì báo **NHỎ**: bạn tự quyết có đáng tốn một lượt GPU không.
+
+Bộ trọng số ghi ra (notebook 03 dùng): R1, R2 giữ **đúng bộ dò 09** + quy tắc, nên trên navtest `mo_hinh_lenh` − `mo_hinh_ts`
+chính là tác dụng của quy tắc. R3 dò lại mọi trọng số cùng `w_cmd` trên cả val.""")
+u.code(r"""
+ten_r = [t for t in KQ if not t.startswith("A.")]
+TOT = max(ten_r, key=lambda t: KQ[t]["chenh"])
+k = KQ[TOT]
+MA = TOT.split(".")[0]
+if MA == "R1":
+    TS_L, DP_MD = {**TS09, "thang": THANG}, True
+elif MA == "R2":
+    TS_L, DP_MD = {**TS09, "du_phong": True, "thang": THANG}, False
+else:
+    ts3, _, _ = T.do_tim(D, bat_dau=GOC0, luoi=LUOI_L, vong=VONG)
+    TS_L, DP_MD = {**ts3, "thang": THANG}, False
+    bien = T.cham_bien(ts3, LUOI_L)
+    if bien:
+        print(f"⚠ chạm biên lưới: {bien} → thêm giá trị vào LUOI_THEM ở Ô 1 rồi chạy lại")
+NEN = bool(k["ci95"][0] > 0 and k["chenh"] >= TANG_DANG_KE)
+if NEN:
+    KET_LUAN = f"NÊN THỬ TRÊN NAVTEST: {TOT} tăng ngoài mẫu {k['chenh']:+.2f} [{k['ci95'][0]:+.2f}, {k['ci95'][1]:+.2f}] so với dò lại không lệnh"
+elif k["ci95"][0] > 0:
+    KET_LUAN = (f"TĂNG THẬT NHƯNG NHỎ: {TOT} tăng {k['chenh']:+.2f} [{k['ci95'][0]:+.2f}, {k['ci95'][1]:+.2f}] < {TANG_DANG_KE} điểm → "
+                "chạy notebook 03 + 04 chỉ khi còn thời gian; đủ để ghi vào báo cáo như một phân tích")
+elif k["chenh"] > 0:
+    KET_LUAN = (f"CHƯA CHẮC: {TOT} tăng {k['chenh']:+.2f} nhưng khoảng [{k['ci95'][0]:+.2f}, {k['ci95'][1]:+.2f}] chứa 0 → "
+                "có thể thử trên navtest, báo cáo là chưa có ý nghĩa thống kê")
+else:
+    KET_LUAN = f"KHÔNG NÊN: không quy tắc nào tăng PDMS ngoài mẫu (tốt nhất {TOT}: {k['chenh']:+.2f}) → ghi bỏ rẽ vào phần hạn chế"
+print("nguyên nhân bỏ rẽ tăng ở bộ 09:", NGUYEN_NHAN)
+print("==>", KET_LUAN)
+print("bộ ghi ra:", TS_L, "| dự phòng mặc định:", DP_MD)
+ket_qua = {"run": RUN, "ckpt": J["ckpt"], "epoch": J["epoch"], "quy_tac": MA, "ten": TOT, "trong_so": TS_L,
+           "du_phong_mac_dinh": DP_MD, "thang": THANG, "gat": GAT, "mac_dinh": GOC, "trong_so_09": TS09,
+           "nen_thu": NEN, "ket_luan": KET_LUAN, "nguyen_nhan_bo_re": NGUYEN_NHAN, "tach_nguyen_nhan": TACH,
+           "kiem_dinh_cheo": KQ, "w_cmd_tung_phan": [b["trong_so"]["w_cmd"] for b in BO_R3], "so_phan": SO_PHAN,
+           "so_canh_val": int(N), "lenh_nhieu_val": float(NHIEU.sum() / max(1, np.isin(CMD, (0, 2)).sum()))}
+json.dump(ket_qua, open(f"{OUT}/quy_tac_lenh.json", "w"), ensure_ascii=False, indent=1,
+          default=lambda x: x.item() if hasattr(x, "item") else str(x))
+r_ = rclone("copy", OUT, DST)
+print("đã lưu" if r_.returncode == 0 else r_.stderr[-500:], DST, rclone("lsf", DST).stdout.split())
+print("\nbước tiếp theo:" + (" notebook 03 với LENH = True (GPU), rồi notebook 04 (Ô 14)" if NEN else
+                             " tuỳ bạn (xem kết luận)" if k["chenh"] > 0 else " không cần"))
+""")
+u.save("12_quy_tac_lenh.ipynb", gpu=False)

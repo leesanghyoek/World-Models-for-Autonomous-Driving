@@ -10,6 +10,11 @@ không chỉ top-16, vì đổi trọng số thì top-16 đổi). Sau đó mỗi
 và PDMS (xấp xỉ) của quỹ đạo được chọn tra ngay từ nhãn labels.npy (có nhãn cho cả 256 quỹ đạo).
 
 Chỉ tỉ lệ giữa các trọng số mới quan trọng (nhân tất cả với cùng một số thì argmax không đổi), nên giữ w_im = 1.
+
+Điều kiện khớp lệnh (notebook 12, tuỳ chọn, mặc định tắt): quỹ đạo "khớp lệnh" = lệch ≥ thang m về phía lệnh rẽ sau 4 s
+(D["khop"] [N, 256], chỉ khác 0 ở cảnh có lệnh trái/phải; giống model.khop_lenh).
+    w_cmd > 0        → Score += w_cmd · khớp_lệnh (thưởng quỹ đạo khớp lệnh trước khi lấy top-k)
+    du_phong = True  → nếu top-k có quỹ đạo khớp lệnh thì chỉ chọn trong các quỹ đạo đó
 """
 from collections import defaultdict
 
@@ -26,6 +31,7 @@ LUOI = {
     "lam": [0, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32],     # lần chạy f3_v1 đầu tiên chạm biên 8
     "top_k": [4, 8, 16, 32, 64, 128, 256],
 }
+LUOI_LENH = {"w_cmd": [0, 0.5, 1, 2, 4, 8, 16, 32, 64]}           # notebook 12: thưởng quỹ đạo khớp lệnh
 
 
 def tu_cfg(cfg):
@@ -87,30 +93,45 @@ def diem_tat_ca(model, loader, dev, chunk=64, log_every=10):
     return D
 
 
-def chuan_bi(D):
-    """Thêm các mảng dùng lại nhiều lần: P [N, 256] PDMS xấp xỉ của từng quỹ đạo vocab, log ŝ."""
+def chuan_bi(D, thang=2.0):
+    """Thêm các mảng dùng lại nhiều lần: P [N, 256] PDMS xấp xỉ của từng quỹ đạo vocab, log ŝ,
+    khop [N, 256] quỹ đạo khớp lệnh rẽ (lệch ≥ thang m về phía lệnh)."""
+    from .lenh_lai import ma_tran_khop
     D["P"] = pdms_np(D["lab"][:, :256])
     D["P_nguoi"] = pdms_np(D["lab"][:, 256])
     D["log_swm"] = np.log(np.maximum(D["s_wm"].astype(np.float32), 1e-6))
+    D["khop"] = ma_tran_khop(D["ego"], D["vocab"][:, -1, 1], thang)
+    D["thang"] = float(thang)
     return D
 
 
 # --------------------------------------------------------------------------- chọn quỹ đạo với một bộ trọng số (numpy)
+def _lay(D, key, sel):
+    return D[key] if sel is None else D[key][sel]
+
+
 def score7(D, ts, sel=None):
-    lp, ls = (D["lp_im"], D["ls_sub"]) if sel is None else (D["lp_im"][sel], D["ls_sub"][sel])
+    lp, ls = _lay(D, "lp_im", sel), _lay(D, "ls_sub", sel)
     w = np.array([ts["w_" + s] for s in SUB], np.float32)
-    return ts["w_im"] * lp + ls @ w                                                    # [n, 256]
+    sc = ts["w_im"] * lp + ls @ w                                                      # [n, 256]
+    if ts.get("w_cmd", 0):
+        sc = sc + np.float32(ts["w_cmd"]) * _lay(D, "khop", sel)
+    return sc
 
 
 def chon(D, ts, sel=None):
     """Bộ trọng số ts → số thứ tự vocab được chọn [n] (giống model.plan + infer + select)."""
     sc = score7(D, ts, sel)
-    lw = D["log_swm"] if sel is None else D["log_swm"][sel]
+    lw = _lay(D, "log_swm", sel)
     k = int(ts["top_k"])
     if k >= sc.shape[1]:
-        return (sc + ts["lam"] * lw).argmax(1)
-    idx = np.argpartition(-sc, k - 1, axis=1)[:, :k]                                  # top-k (không cần thứ tự)
+        idx = np.broadcast_to(np.arange(sc.shape[1]), sc.shape)
+    else:
+        idx = np.argpartition(-sc, k - 1, axis=1)[:, :k]                              # top-k (không cần thứ tự)
     final = np.take_along_axis(sc, idx, 1) + ts["lam"] * np.take_along_axis(lw, idx, 1)
+    if ts.get("du_phong"):                                                             # chỉ chọn trong ứng viên khớp lệnh (nếu có)
+        kh = np.take_along_axis(_lay(D, "khop", sel), idx, 1)
+        final = np.where(kh.any(1, keepdims=True) & ~kh, -np.inf, final)
     return np.take_along_axis(idx, final.argmax(1)[:, None], 1)[:, 0]
 
 

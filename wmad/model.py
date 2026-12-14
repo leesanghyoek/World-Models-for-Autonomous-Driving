@@ -247,20 +247,37 @@ class WorldModelPlanner(nn.Module):
             out["bev"] = self.bev(z)
         return out
 
+    def khop_lenh(self, ego):
+        """[B, 256] bool: quỹ đạo vocab lệch ≥ self.thang m (mặc định 2) về phía lệnh rẽ sau 4 s.
+        ego[:, 4:8] = lệnh (trái, thẳng, phải, không rõ) one-hot; lệnh thẳng / không rõ → toàn False.
+        Giống wmad/lenh_lai.ma_tran_khop (numpy)."""
+        s = (ego[:, 4] - ego[:, 6]).float()                                        # +1 trái, −1 phải
+        return s[:, None] * self.vocab[None, :, -1, 1] >= getattr(self, "thang", 2.0)
+
     @torch.no_grad()
     def infer(self, img, ego):
-        """Chạy thật: ⑦ chấm 256 → top-16 → ⑥ chấm lại 16. Trả về đủ thứ để chọn với nhiều λ."""
+        """Chạy thật: ⑦ chấm 256 → top-16 → ⑥ chấm lại 16. Trả về đủ thứ để chọn với nhiều λ.
+        Điều kiện khớp lệnh (notebook 12, mặc định tắt): self.w_cmd > 0 → Score += w_cmd · khớp lệnh."""
         z = self.encode(img, ego)
         traj_tok, im, sub, score = self.plan(z)
+        khop = self.khop_lenh(ego)                                                 # [B, 256]
+        w_cmd = float(getattr(self, "w_cmd", 0.0))
+        if w_cmd:
+            score = score.float() + w_cmd * khop.float()
         s7, idx = score.topk(self.cfg.top_k, -1)                                   # [B, 16]
         _, s5 = self.wm(z[:, :65], traj_tok[idx], self.cfg.dt_idx)
         s_wm = wm_score(torch.sigmoid(s5.float()))                                 # [B, 16]
-        return {"z": z, "score": score, "s7": s7, "idx": idx, "s_wm": s_wm, "sub": torch.sigmoid(sub.float())}
+        return {"z": z, "score": score, "s7": s7, "idx": idx, "s_wm": s_wm, "sub": torch.sigmoid(sub.float()),
+                "khop": khop.gather(1, idx)}
 
     def select(self, res, lam=None):
-        """Final = Score₇ + λ·log ŝ → argmax → số thứ tự vocab [B] và quỹ đạo [B, 8, 3]."""
+        """Final = Score₇ + λ·log ŝ → argmax → số thứ tự vocab [B] và quỹ đạo [B, 8, 3].
+        self.du_phong = True (notebook 12): nếu top-k có quỹ đạo khớp lệnh thì chỉ chọn trong các quỹ đạo đó."""
         lam = self.cfg.lam if lam is None else lam
-        final = res["s7"] + lam * torch.log(res["s_wm"].clamp_min(1e-6))
+        final = res["s7"].float() + lam * torch.log(res["s_wm"].float().clamp_min(1e-6))
+        if getattr(self, "du_phong", False) and "khop" in res:
+            k = res["khop"]
+            final = final.masked_fill(k.any(1, keepdim=True) & ~k, float("-inf"))
         best = res["idx"].gather(1, final.argmax(-1, keepdim=True)).squeeze(1)
         return best, to3(self.vocab[best])
 

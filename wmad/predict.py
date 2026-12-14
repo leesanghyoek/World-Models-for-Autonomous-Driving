@@ -24,18 +24,28 @@ def load_checkpoint(path, dev):
 @contextmanager
 def dung_trong_so(model, ts):
     """Tạm đổi công thức chọn quỹ đạo theo bộ trọng số của notebook 09 (w_im, w_NC … w_C, lam, top_k), xong thì trả lại.
-    with dung_trong_so(model, ts) as lam:  predict(model, …, (lam,))"""
+    with dung_trong_so(model, ts) as lam:  predict(model, …, (lam,))
+    Notebook 12 thêm (tuỳ chọn): w_cmd (thưởng quỹ đạo khớp lệnh), du_phong (chỉ chọn trong ứng viên khớp lệnh), thang (m)."""
     cfg = model.cfg
     cu = (cfg.w_im, cfg.w_sub, cfg.top_k, cfg.lam, model.w_sub)
+    cu_lenh = {k: getattr(model, k) for k in ("w_cmd", "du_phong", "thang") if hasattr(model, k)}
     try:
         cfg.w_im = float(ts["w_im"])
         cfg.w_sub = tuple(float(ts[k]) for k in ("w_NC", "w_DAC", "w_TTC", "w_EP", "w_C"))
         cfg.top_k = int(ts["top_k"])
         cfg.lam = float(ts["lam"])
         model.w_sub = torch.tensor(cfg.w_sub, dtype=torch.float32, device=model.vocab.device)
+        model.w_cmd = float(ts.get("w_cmd", 0.0))
+        model.du_phong = bool(ts.get("du_phong", False))
+        model.thang = float(ts.get("thang", 2.0))
         yield cfg.lam
     finally:
         cfg.w_im, cfg.w_sub, cfg.top_k, cfg.lam, model.w_sub = cu
+        for k in ("w_cmd", "du_phong", "thang"):
+            if k in cu_lenh:
+                setattr(model, k, cu_lenh[k])
+            elif hasattr(model, k):
+                delattr(model, k)
 
 
 def constant_velocity(ego):

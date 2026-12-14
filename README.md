@@ -38,6 +38,7 @@ Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
 | 9 | `notebooks/09_chon_trong_so.ipynb` | GPU | `My Drive/navsim_eval/chon_trong_so/<RUN>/`: dò trọng số chọn quỹ đạo (w_NC … w_C, λ, top-k) trên val của navtrain, kiểm định chéo theo log, `trong_so_chon.json` cho notebook 03 / 06 (phương án `mo_hinh_ts`) |
 | 10 | `notebooks/10_video_benchmark.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/video_benchmark/`: video benchmark của mô hình cuối (`mo_hinh_ts`): bảng PDMS so với số công bố, điểm theo tình huống, cảnh lái tốt / world model sửa / trọng số dò sửa và làm hỏng / lỗi còn lại, 3 camera thật + bản đồ + bảng điểm |
 | 11 | `notebooks/11_do_bo_re.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/do_bo_re/`: đo lỗi "bỏ rẽ" (lệnh rẽ mà mô hình đi thẳng) và "rẽ nhưng lệch ngang" trên navtest, độ tin cậy của lệnh lái, và trên val (`diem_val.npz` của 09): top-k có sẵn quỹ đạo khớp lệnh không → có nên thêm điều kiện khớp lệnh vào công thức chọn |
+| 12 | `notebooks/12_quy_tac_lenh.ipynb` | CPU | `My Drive/navsim_eval/chon_trong_so/<RUN>/quy_tac_lenh/`: trên val (`diem_val.npz` của 09) tách nguyên nhân bỏ rẽ (λ hay w_DAC), so 3 quy tắc khớp lệnh (dự phòng mặc định, chỉ chọn ứng viên khớp lệnh, thưởng `w_cmd`) bằng kiểm định chéo theo log, ghi `quy_tac_lenh.json` → notebook 03 (`LENH = True`, thêm `mo_hinh_lenh`) → notebook 04 Ô 14 |
 
 Các notebook đều cần secret `RCLONE_CONF`, tức file cấu hình rclone đã dùng để tải dữ liệu lên Drive. Notebook tự `git clone` repo này.
 
@@ -107,8 +108,9 @@ prep/   meta.py (pickle an toàn, cảnh 14 khung)  labels.py (nhãn PDM xấp x
         drivable.py (bản đồ nuPlan)  build.py (ghép cảnh, bảng khung)
 wmad/predict.py  chạy mô hình trên cảnh không nhãn (navtest), mốc vận tốc không đổi, áp bộ trọng số chọn của notebook 09
 wmad/chon_trong_so.py  dò trọng số chọn quỹ đạo trên val (notebook 09): chấm 256 quỹ đạo một lần, chọn bằng numpy, kiểm định chéo
-wmad/lenh_lai.py  đo lỗi bỏ rẽ (notebook 11): phân loại cảnh rẽ gắt có lệnh, trần điểm, chọn lại có sửa được không
+wmad/lenh_lai.py  đo lỗi bỏ rẽ (notebook 11): phân loại cảnh rẽ gắt có lệnh, trần điểm, chọn lại có sửa được không;
+                  quỹ đạo khớp lệnh, quy tắc dự phòng (notebook 12)
 navsim_eval/  metric_cache.py  score.py   (navsim v1.1)   v2_dump.py  v2_score.py   (navsim v2.2)   — chạy trong môi trường navsim, Python 3.9
 tests/  test_prep.py  smoke_model.py
-notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup, 07_minh_hoa_v1_v2, 08_so_sanh_1cam_3cam, 09_chon_trong_so, 10_video_benchmark, 11_do_bo_re
+notebooks/  make_notebooks.py → 01_chuan_bi_du_lieu, 02_train, 03_du_doan_navtest, 04_cham_diem_navsim, 05_video_minh_hoa, 06_navsim_v2_warmup, 07_minh_hoa_v1_v2, 08_so_sanh_1cam_3cam, 09_chon_trong_so, 10_video_benchmark, 11_do_bo_re, 12_quy_tac_lenh
 ```
