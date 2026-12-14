@@ -109,7 +109,7 @@ def tran_chon_lai(P, top, vocab_y4, cmd, bo_re, best, thang=THANG, nguong=0.8):
     p_now = P[r, best]
     m = bo_re
     n = max(1, int(m.sum()))
-    moi = np.where(m & (tot_top >= 0), np.maximum(tot_top, 0), p_now)
+    moi = np.where(m & (tot_top >= 0), np.maximum(tot_top, p_now), p_now)          # chỉ đổi khi tốt hơn
     return {"so_canh_bo_re": int(m.sum()),
             "top_k_co_quy_dao_khop_lenh": float((k_top[m].any(1)).sum() / n),
             "top_k_co_quy_dao_khop_lenh_va_tot": float((tot_top[m] >= nguong).sum() / n),
