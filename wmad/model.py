@@ -107,8 +107,10 @@ class Planner(nn.Module):
         self.norm = nn.LayerNorm(cfg.d)
         self.heads = nn.ModuleList([mlp(cfg.d, cfg.d, 1) for _ in range(6)])   # p_im, NC, DAC, TTC, EP, C
 
-    def forward(self, traj_tok, z):                           # [K, d], [B, N, d]
+    def forward(self, traj_tok, z, add=None):                 # [K, d], [B, N, d], add [B, d] (nhúng lệnh lái, f3_v2)
         q = traj_tok.unsqueeze(0).expand(z.shape[0], -1, -1)
+        if add is not None:
+            q = q + add[:, None].to(q.dtype)
         h = self.norm(self.dec(q, z))                         # [B, K, d]
         out = torch.cat([hd(h) for hd in self.heads], -1)     # [B, K, 6]
         return out[..., 0], out[..., 1:]                      # im [B, K], sub [B, K, 5]
@@ -221,13 +223,20 @@ class WorldModelPlanner(nn.Module):
         self.planner = Planner(cfg)       # ⑦
         self.wm = WorldModel(cfg)         # ⑥
         self.bev = BEVHead(cfg)           # ⑧
+        if cfg.cmd_embed:                 # f3_v2: lệnh lái đi thẳng vào truy vấn quỹ đạo của ⑦; khởi tạo 0 = lúc đầu giống f3_v1
+            self.E_cmd = nn.Embedding(4, cfg.d)
+            nn.init.zeros_(self.E_cmd.weight)
 
     def encode(self, img, ego):
         return self.fusion(torch.cat([self.ego(ego), self.img(img)], 1))          # z_t [B, 1 + n_img, d]
 
-    def plan(self, z):
+    def plan(self, z, ego=None):
         traj_tok = self.traj(self.vocab)                                           # [256, d]
-        im, sub = self.planner(traj_tok, z)
+        add = None
+        if self.cfg.cmd_embed:
+            assert ego is not None, "cfg.cmd_embed = True: plan() cần ego (lệnh lái ở ego[:, 4:8])"
+            add = self.E_cmd(ego[:, 4:8].argmax(-1))                               # [B, d]
+        im, sub = self.planner(traj_tok, z, add)
         score = plan_score(im, sub, self.cfg.w_im, self.w_sub)                     # [B, 256]
         return traj_tok, im, sub, score
 
@@ -235,7 +244,7 @@ class WorldModelPlanner(nn.Module):
         """Lượt train: ⑦ chấm 256; ⑥ nhận 4 ứng viên = quỹ đạo thật + 2 âm trong top-16 + 1 âm ngẫu nhiên."""
         cfg = self.cfg
         z = self.encode(batch["img"], batch["ego"])
-        traj_tok, im, sub, score = self.plan(z)
+        traj_tok, im, sub, score = self.plan(z, batch["ego"])
         B, dev = z.shape[0], z.device
         idx = score.detach().topk(cfg.top_k, -1).indices                         # [B, 16]
         pick = torch.rand(B, cfg.top_k, device=dev).argsort(-1)[:, :cfg.n_neg_top]
@@ -259,7 +268,7 @@ class WorldModelPlanner(nn.Module):
         """Chạy thật: ⑦ chấm 256 → top-16 → ⑥ chấm lại 16. Trả về đủ thứ để chọn với nhiều λ.
         Điều kiện khớp lệnh (notebook 12, mặc định tắt): self.w_cmd > 0 → Score += w_cmd · khớp lệnh."""
         z = self.encode(img, ego)
-        traj_tok, im, sub, score = self.plan(z)
+        traj_tok, im, sub, score = self.plan(z, ego)
         khop = self.khop_lenh(ego)                                                 # [B, 256]
         w_cmd = float(getattr(self, "w_cmd", 0.0))
         if w_cmd:

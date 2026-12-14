@@ -69,7 +69,7 @@ def diem_tat_ca(model, loader, dev, chunk=64, log_every=10):
             ego = batch["ego"].to(dev, non_blocking=True)
             with torch.autocast(dev.type, dtype=torch.float16, enabled=dev.type == "cuda"):
                 z = model.encode(img, ego)
-                traj_tok, im, sub, _ = model.plan(z)
+                traj_tok, im, sub, _ = model.plan(z, ego)
                 B, K = im.shape
                 s5 = torch.cat([model.wm(z[:, :65], traj_tok[s:s + chunk].unsqueeze(0).expand(B, -1, -1), cfg.dt_idx)[1]
                                 for s in range(0, K, chunk)], 1)                      # [B, 256, 5]

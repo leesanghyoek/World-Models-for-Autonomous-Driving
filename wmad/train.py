@@ -89,8 +89,16 @@ def train(cfg: Cfg, data_root, out_dir, epochs=20, batch_size=64, lr=3e-4, wd=0.
     ds_tr = SceneData(data_root, cfg, "train", train_limit)
     ds_va = SceneData(data_root, cfg, "val", val_limit)
     mpc = "fork" if workers > 0 else None              # fork: tiến trình con dùng chung memmap, không sao chép
-    dl_tr = DataLoader(ds_tr, batch_size, shuffle=True, num_workers=workers, pin_memory=True, drop_last=True,
-                       persistent_workers=workers > 0, multiprocessing_context=mpc)
+    sampler = None
+    if cfg.w_mau_re != 1.0 or cfg.w_mau_kho != 1.0:   # f3_v2: lấy cảnh rẽ gắt / khó đặt ngang nhiều hơn
+        from torch.utils.data import WeightedRandomSampler
+        from .data import trong_so_mau
+        w_mau, tl = trong_so_mau(ds_tr, cfg)
+        sampler = WeightedRandomSampler(torch.as_tensor(w_mau, dtype=torch.double), len(ds_tr), replacement=True)
+        print(f"lấy mẫu có trọng số: rẽ gắt {tl['re']:.1%} cảnh (× {cfg.w_mau_re:g}), khó đặt ngang {tl['kho']:.1%} "
+              f"(× {cfg.w_mau_kho:g}) → chiếm {w_mau[w_mau > 1].sum() / w_mau.sum():.1%} số lần lấy")
+    dl_tr = DataLoader(ds_tr, batch_size, shuffle=sampler is None, sampler=sampler, num_workers=workers, pin_memory=True,
+                       drop_last=True, persistent_workers=workers > 0, multiprocessing_context=mpc)
     dl_va = DataLoader(ds_va, batch_size, shuffle=False, num_workers=workers, pin_memory=True,
                        multiprocessing_context=mpc)
     model = build_model(cfg, data_root, dev)

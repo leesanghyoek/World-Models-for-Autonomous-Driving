@@ -35,6 +35,11 @@ class Cfg:
     # chuẩn hoá đầu vào
     traj_scale: tuple = (40.0, 10.0)      # x/40, y/10 (④)
     ego_scale: tuple = (10.0, 2.0, 3.0, 3.0, 1.0, 1.0, 1.0, 1.0) + (20.0, 5.0, 1.0) * 4
+    # f3_v2 (notebook 11, 12: mô hình bỏ rẽ / đặt quỹ đạo rẽ lệch ngang). Mặc định tắt = giống hệt f3_v1.
+    cmd_embed: bool = False               # ⑦: cộng E_lệnh[lệnh lái] (học được, khởi tạo 0) vào từng truy vấn quỹ đạo
+    sub_loss_w: tuple = (1.0, 1.0, 1.0, 1.0, 1.0)   # trọng số từng điểm phụ trong L_sub (NC, DAC, TTC, EP, C)
+    w_mau_re: float = 1.0                 # lấy mẫu train: cảnh người lái lệch > 5 m sau 4 s được lấy nhiều gấp w lần
+    w_mau_kho: float = 1.0                # ... cảnh "khó đặt ngang": ≥ 25 % trong 16 quỹ đạo vocab gần người lái nhất có DAC = 0
 
     @property
     def tok_per_cam(self):
@@ -50,7 +55,7 @@ class Cfg:
     @staticmethod
     def from_dict(d):
         d = dict(d)
-        for k in ("cams", "w_sub", "traj_scale", "ego_scale"):
+        for k in ("cams", "w_sub", "traj_scale", "ego_scale", "sub_loss_w"):
             if k in d:
                 d[k] = tuple(d[k])
         return Cfg(**d)

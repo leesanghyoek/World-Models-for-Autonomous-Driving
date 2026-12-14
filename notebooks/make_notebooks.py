@@ -389,6 +389,18 @@ Dùng để so các lần chạy và chọn λ. Mốc quan trọng: phải cao h
 
 **Trước khi chạy:** notebook 01 đã chạy với 3 cam (có `frames_CAM_L0.npy`, `frames_CAM_R0.npy` trên Drive).
 Quay về 1 cam: `CAMS = ["CAM_F0"]`, `INIT_FROM = None`, `RUN` khác.
+
+**Mặc định hiện tại: `f3_v2`**, train tiếp từ `f3_v1/best.pt` để sửa lỗi rẽ (notebook 11, 12: mô hình bỏ rẽ hoặc đặt quỹ đạo rẽ
+lệch ngang; chọn lại quỹ đạo không sửa được). Bốn thay đổi, đều nằm trong `Cfg` (tắt hết = f3_v1):
+
+| Thay đổi | Ô 1 | Vì sao |
+|---|---|---|
+| nhúng lệnh lái vào từng truy vấn quỹ đạo của ⑦ (`E_cmd`, khởi tạo 0 → lúc đầu giống hệt f3_v1) | `CMD_EMBED` | lệnh chỉ là 4 số trong token ego, ⑦ nghe lệnh yếu |
+| lấy cảnh rẽ gắt (người lái lệch > 5 m) nhiều gấp 3 | `W_MAU_RE` | rẽ gắt hiếm (≈ 20 % cảnh) |
+| lấy cảnh "khó đặt ngang" nhiều gấp 2 (≥ 25 % quỹ đạo vocab gần người lái có DAC = 0) | `W_MAU_KHO` | lỗi "rẽ nhưng ra khỏi đường" |
+| L_sub: DAC × 2; L_bev: 0.5 → 1 (kênh mặt đường của ⑧ từ bản đồ, chỉ dùng lúc train) | `SUB_LOSS_W`, `BEV_W` | ⑦ chưa biết chính xác lề đường khi rẽ |
+
+Sau khi train: notebook 09 (dò lại trọng số; mong w_DAC nhỏ hơn 24) → 03 → 04 (Ô 12 so với f3_v1: đặt `SO_VOI = "f3_v1"`) → 11.
 """)
 b.md("## Ô 1. Cấu hình")
 b.code(rf'''
@@ -399,9 +411,14 @@ REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"
 DATA = f"gdrive:navsim_scene/{{FEAT_VER}}/navtrain_50000"   # thư mục notebook 01 đã tạo (thêm đuôi _chi_t nếu 01 dùng THIEU_TM05 = "dung_t")
 CAMS = ["CAM_F0", "CAM_L0", "CAM_R0"]   # 1 cam: ["CAM_F0"]
-RUN = "f3_v1"                     # tên lần chạy; checkpoint ở gdrive:navsim_ckpt/<RUN>
-INIT_FROM = "f0_v1/best.pt"       # khởi tạo từ mô hình 1 cam (None = train từ đầu)
-EPOCHS, BATCH, LR = 20, 64, 3e-4
+RUN = "f3_v2"                     # tên lần chạy; checkpoint ở gdrive:navsim_ckpt/<RUN>  (lần trước: "f3_v1")
+INIT_FROM = "f3_v1/best.pt"       # train tiếp từ mô hình này (f3_v1 khởi tạo từ "f0_v1/best.pt"; None = train từ đầu)
+EPOCHS, BATCH, LR = 8, 64, 1e-4   # f3_v1: 20, 64, 3e-4 (best ở epoch 7); f3_v2 chỉ tinh chỉnh nên ít epoch, LR nhỏ
+# f3_v2 (đặt CMD_EMBED = False, W_MAU_RE = W_MAU_KHO = 1, SUB_LOSS_W = (1, 1, 1, 1, 1), BEV_W = 0.5 để quay về f3_v1)
+CMD_EMBED = True                  # nhúng lệnh lái vào truy vấn quỹ đạo của ⑦
+W_MAU_RE, W_MAU_KHO = 3.0, 2.0    # lấy cảnh rẽ gắt × 3, cảnh khó đặt ngang × 2
+SUB_LOSS_W = (1.0, 2.0, 1.0, 1.0, 1.0)   # L_sub: NC, DAC, TTC, EP, C
+BEV_W = 1.0                       # trọng số L_bev (f3_v1: 0.5)
 MAX_HOURS = 11.0                  # Kaggle cắt ở 12 giờ
 WORKERS = 4
 CHAY_THU = True                   # Ô 5: chạy thử trên dữ liệu giả trước
@@ -426,7 +443,8 @@ from wmad.train import build_model, evaluate, train
 print("torch", torch.__version__, "| GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "KHÔNG CÓ GPU")
 ''')
 b.md("""## Ô 5. Chạy thử trên dữ liệu giả
-Kiểm tra shape từng khối, số tham số (⑤ ≈ 7.1M, ⑥ ≈ 16M), loss giảm, chọn quỹ đạo, nạp mô hình 1 cam vào mô hình 3 cam.
+Kiểm tra shape từng khối, số tham số (⑤ ≈ 7.1M, ⑥ ≈ 16M), loss giảm, chọn quỹ đạo, nạp mô hình 1 cam vào mô hình 3 cam,
+và các lựa chọn f3_v2 (nhúng lệnh lái, lấy mẫu có trọng số, nạp f3_v1 vào f3_v2).
 Kết quả mong đợi: dòng cuối `Chạy thử thành công.`""")
 b.code(r'''
 if CHAY_THU:
@@ -469,7 +487,9 @@ if INIT_FROM and not os.path.exists(f"{OUT_DIR}/last.pt"):
 b.md("""## Ô 8. Train
 Mỗi 100 bước in loss từng phần; hết mỗi epoch in PDMS val (xấp xỉ), L2 4 s, và đẩy checkpoint lên Drive.""")
 b.code(r'''
-cfg = Cfg(cams=tuple(CAMS))
+cfg = Cfg(cams=tuple(CAMS), cmd_embed=CMD_EMBED, w_mau_re=W_MAU_RE, w_mau_kho=W_MAU_KHO, sub_loss_w=tuple(SUB_LOSS_W),
+          loss_w={**Cfg().loss_w, "bev": BEV_W})
+print(cfg)
 def day_len(ep, m):
     rclone("copy", OUT_DIR, CKPT_DST, "--include", "*.pt", "--include", "history.json")
 model, hist = train(cfg, LOCAL, OUT_DIR, epochs=EPOCHS, batch_size=BATCH, lr=LR, workers=WORKERS,

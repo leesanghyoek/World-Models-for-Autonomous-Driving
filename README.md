@@ -28,7 +28,7 @@ Hàm loss: `L = L_im + L_sub + 0.5·L_wm + 0.5·L_rr + 0.5·L_bev`.
 |---|---|---|---|
 | 0 | `ma_hoa_dinov3` (repo đồ án) | GPU | `My Drive/navsim_feat/<phiên bản>/…/CAM_xx.npy` |
 | 1 | `notebooks/01_chuan_bi_du_lieu.ipynb` | CPU | `My Drive/navsim_scene/dinov3_splus16_512x256_crop60_pool8x8_v1/navtrain_50000/` |
-| 2 | `notebooks/02_train.ipynb` | GPU T4 | `My Drive/navsim_ckpt/<RUN>/{last,best}.pt` |
+| 2 | `notebooks/02_train.ipynb` | GPU T4 | `My Drive/navsim_ckpt/<RUN>/{last,best}.pt`. Mặc định `f3_v2`: train tiếp từ `f3_v1/best.pt` với nhúng lệnh lái vào ⑦ (`cmd_embed`), lấy mẫu cảnh rẽ gắt × 3 / khó đặt ngang × 2, L_sub DAC × 2, L_bev × 1 (các cờ trong `Cfg`, tắt hết = f3_v1) |
 | 3 | `notebooks/03_du_doan_navtest.ipynb` | GPU T4 | `My Drive/navsim_eval/navtest/<RUN>/du_doan.npz` (quỹ đạo `[8, 3]` cho ≈ 12 146 cảnh navtest) |
 | 4 | `notebooks/04_cham_diem_navsim.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/ket_qua/*.csv`: PDMS **chính thức** của navsim v1.1 |
 | 5 | `notebooks/05_video_minh_hoa.ipynb` | CPU | `My Drive/navsim_eval/navtest/<RUN>/video/*.mp4`: clip từng cảnh (ảnh camera thật + bản đồ từ trên xuống) |

@@ -1,6 +1,7 @@
 """Chạy thử toàn bộ mô hình trên dữ liệu GIẢ (cần PyTorch; chạy trên Kaggle ở notebook 02, ô "chạy thử").
 
-Kiểm tra: shape từng khối, số tham số, loss giảm, evaluate, chọn quỹ đạo, nạp checkpoint 1 cam vào mô hình 3 cam.
+Kiểm tra: shape từng khối, số tham số, loss giảm, evaluate, chọn quỹ đạo, nạp checkpoint 1 cam vào mô hình 3 cam,
+và các lựa chọn f3_v2 (nhúng lệnh lái vào ⑦, lấy mẫu có trọng số, khởi tạo từ checkpoint cũ).
 Chạy:  python tests/smoke_model.py [thư_mục_tạm]
 """
 import os
@@ -79,6 +80,44 @@ def main(tmp=None):
     P = predict(m3, fr, ds3.row_t[ds3.sel[:8]], ds3.row_tm[ds3.sel[:8]], ds3.ego[ds3.sel[:8]], (0.0, 1.0), dev=dev,
                 log_every=0, ok=ds3.ok)
     check(P["lam1"].shape == (8, 8, 3) and np.isfinite(P["lam1"]).all(), "predict 3 cam → [8, 8, 3]")
+
+    # 4. f3_v2: nhúng lệnh lái vào ⑦, lấy mẫu có trọng số, trọng số L_sub; khởi tạo từ checkpoint không có E_cmd
+    from wmad.data import trong_so_mau
+    cfg2 = Cfg(cams=("CAM_F0",), cmd_embed=True, sub_loss_w=(1.0, 2.0, 1.0, 1.0, 1.0), w_mau_re=3.0, w_mau_kho=2.0,
+               loss_w={"im": 1.0, "sub": 1.0, "wm": 0.5, "rr": 0.5, "bev": 1.0})
+    check(Cfg.from_dict(cfg2.to_dict()) == cfg2 and Cfg.from_dict(cfg.to_dict()).cmd_embed is False,
+          "Cfg f3_v2 lưu / đọc lại được; checkpoint cũ đọc ra cmd_embed = False")
+    m1 = build_model(cfg, root, dev).eval()
+    m1.load_state_dict(ck["model"])
+    m2 = build_model(cfg2, root, dev).eval()
+    info2 = load_compatible(m2, ck["model"])
+    check(not info2["bỏ"] and float(m2.E_cmd.weight.abs().sum()) == 0, f"nạp f3_v1 vào f3_v2: {info2['đủ']} tham số, E_cmd = 0")
+    with torch.no_grad():
+        r1, r2 = m1.infer(b["img"], b["ego"]), m2.infer(b["img"], b["ego"])
+    check(torch.allclose(r1["score"].float(), r2["score"].float(), atol=1e-4),
+          "E_cmd = 0 → f3_v2 chấm điểm giống hệt mô hình gốc (fine-tune bắt đầu đúng từ f3_v1)")
+    with torch.no_grad():
+        m2.E_cmd.weight.normal_(0, 0.5)
+        e_trai, e_phai = b["ego"].clone(), b["ego"].clone()
+        e_trai[:, 4:8] = torch.tensor([1.0, 0, 0, 0]); e_phai[:, 4:8] = torch.tensor([0, 0, 1.0, 0])
+        s_trai = m2.infer(b["img"], e_trai)["score"]; s_phai = m2.infer(b["img"], e_phai)["score"]
+        m2.E_cmd.weight.zero_()
+    check(not torch.allclose(s_trai, s_phai), "đổi lệnh lái → ⑦ chấm khác (lệnh đi vào truy vấn quỹ đạo)")
+    ds_tr = SceneData(root, cfg2, "train")
+    w_mau, tl = trong_so_mau(ds_tr, cfg2)
+    check(len(w_mau) == len(ds_tr) and w_mau.min() >= 1 and tl["re"] > 0, f"trọng số lấy mẫu: {tl}, w ∈ [{w_mau.min():g}, {w_mau.max():g}]")
+    torch.save({"model": m1.state_dict()}, os.path.join(tmp, "f3_v1_gia.pt"))
+    _, hist2 = train(cfg2, root, os.path.join(tmp, "run2"), epochs=2, batch_size=32, lr=5e-4, warmup=20, workers=2,
+                     log_every=1000, val_limit=None, init_from=os.path.join(tmp, "f3_v1_gia.pt"))
+    ck2 = torch.load(os.path.join(tmp, "run2", "last.pt"), map_location=dev, weights_only=False)
+    check(float(ck2["model"]["E_cmd.weight"].abs().sum()) > 0 and np.isfinite(hist2[-1]["train_total"]),
+          f"train f3_v2 2 epoch: E_cmd đã học, loss {hist2[0]['train_total']:.3f} → {hist2[-1]['train_total']:.3f}")
+    from wmad.predict import load_checkpoint
+    m2b, cfg2b, _ = load_checkpoint(os.path.join(tmp, "run2", "last.pt"), dev)
+    check(cfg2b.cmd_embed and hasattr(m2b, "E_cmd"), "load_checkpoint (notebook 03, 09) đọc được checkpoint f3_v2")
+    P2 = predict(m2b, {"CAM_F0": ds.frames["CAM_F0"]}, ds.row_t[ds.sel[:8]], ds.row_tm[ds.sel[:8]], ds.ego[ds.sel[:8]], (1.0,),
+                 dev=dev, log_every=0, ok=ds.ok)
+    check(np.isfinite(P2["lam1"]).all(), "predict với f3_v2 → [8, 8, 3]")
     print("Chạy thử thành công.")
 
 

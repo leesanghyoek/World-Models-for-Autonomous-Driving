@@ -82,5 +82,31 @@ class SceneData(Dataset):
         }
 
 
+def trong_so_mau(ds, cfg, gat=5.0, k_gan=16, nguong=0.25, chunk=4096):
+    """Trọng số lấy mẫu [len(ds)] cho tập train (f3_v2, cfg.w_mau_re / cfg.w_mau_kho), dùng với WeightedRandomSampler.
+    - cảnh rẽ gắt: người lái lệch > gat m sau 4 s → × w_mau_re (rẽ gắt hiếm nên ⑦ ít được học);
+    - cảnh khó đặt ngang: trong k_gan quỹ đạo vocab gần người lái nhất, ≥ nguong có nhãn DAC = 0 → × w_mau_kho
+      (đặt lệch vài mét là ra khỏi đường: đúng kiểu lỗi "rẽ nhưng ra khỏi đường" của notebook 11).
+    → (w [n], {"re": tỉ lệ cảnh rẽ gắt, "kho": tỉ lệ cảnh khó})"""
+    sel = ds.sel
+    gt = np.asarray(ds.gt[sel], np.float32)
+    w = np.ones(len(sel))
+    re_ = np.abs(gt[:, -1, 1]) > gat
+    w[re_] *= cfg.w_mau_re
+    kho = np.zeros(len(sel), bool)
+    if cfg.w_mau_kho != 1.0:
+        vocab = np.load(os.path.join(ds.root, "vocab.npy"))[None, :, :, :2].astype(np.float32)     # [1, 256, 8, 2]
+        co_dac = ds.label_mask[sel, 1] > 0                                                         # cảnh có bản đồ
+        for s in range(0, len(sel), chunk):
+            e = min(len(sel), s + chunk)
+            d = np.linalg.norm(vocab - gt[s:e, None, :, :2], axis=-1).mean(-1)                     # [b, 256]
+            gan = np.argpartition(d, k_gan - 1, axis=1)[:, :k_gan]
+            dac = np.asarray(ds.labels[sel[s:e]], np.float32)[:, :256, 1]                          # [b, 256]
+            kho[s:e] = (np.take_along_axis(dac, gan, 1) < 0.5).mean(1) >= nguong
+        kho &= co_dac
+        w[kho] *= cfg.w_mau_kho
+    return w, {"re": float(re_.mean()), "kho": float(kho.mean())}
+
+
 def to_device(batch, dev):
     return {k: v.to(dev, non_blocking=True) for k, v in batch.items()}

@@ -28,7 +28,8 @@ def compute_losses(out, batch, model):
     lab = batch["labels"].float()                                   # [B, 257, 5]
     lm = batch["label_mask"].float()                                # [B, 5]
     bce = F.binary_cross_entropy_with_logits(out["sub"].float(), lab[:, :256], reduction="none")
-    L["sub"] = (bce * lm[:, None]).sum() / (lm.sum() * 256).clamp_min(1)
+    sw = torch.tensor(getattr(cfg, "sub_loss_w", (1.0,) * 5), dtype=torch.float32, device=bce.device)   # f3_v2: vd. DAC × 2
+    L["sub"] = (bce * (lm * sw)[:, None]).sum() / (lm.sum() * 256).clamp_min(1)
 
     # L_rr (⑥): 5 điểm của 4 ứng viên (cột 0 = quỹ đạo thật = hàng 256 của nhãn)
     neg = out["neg"]
