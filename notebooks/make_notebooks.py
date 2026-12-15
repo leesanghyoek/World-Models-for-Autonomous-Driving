@@ -615,7 +615,7 @@ import numpy as np
 
 REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"
-RUN = "f3_v1"                     # lần train cần đánh giá (gdrive:navsim_ckpt/<RUN>); 1 cam: "f0_v1"
+RUN = "f3_v3"                     # lần train cần đánh giá (gdrive:navsim_ckpt/<RUN>); đã chấm: "f3_v1", "f0_v1" (1 cam)
 CKPT = "best.pt"
 LAMS = [0.0, 1.0, 2.0]
 KIEM_TRA_ANH = True               # thêm 2 phương án kiểm tra: ảnh của cảnh khác / ảnh bằng 0 (λ = 1) → mô hình có thật sự nhìn ảnh?
@@ -844,8 +844,8 @@ import os, re, io, sys, json, time, glob, shutil, zipfile, tarfile, subprocess
 import numpy as np
 
 REPO = "{REPO}"
-RUNS = ["f3_v1"]                  # các lần train đã chạy notebook 03 (gdrive:navsim_eval/navtest/<RUN>/du_doan.npz)
-SO_VOI = "f0_v1"                  # Ô 12: so từng cảnh với lần train này (đã chấm trước đó, đọc CSV trên Drive); None = bỏ
+RUNS = ["f3_v3"]                  # các lần train đã chạy notebook 03 (gdrive:navsim_eval/navtest/<RUN>/du_doan.npz); đã chấm: "f3_v1", "f0_v1"
+SO_VOI = "f3_v1"                  # Ô 12: so từng cảnh với lần train này (đã chấm trước đó, đọc CSV trên Drive); None = bỏ
 NAVSIM_GIT = "{NAVSIM_GIT}"
 NAVSIM_REF, NUPLAN_REF = "v1.1", "nuplan-devkit-v1.2"
 CHAY_THU = True                   # Ô 7: thử trên 3 log trước khi chạy hết
@@ -3304,7 +3304,7 @@ import os, re, io, sys, json, time, glob, shutil, zipfile, tarfile, subprocess, 
 import numpy as np
 
 REPO = "{REPO}"
-RUN = "f3_v1"
+RUN = "f3_v3"                     # đã đo: "f3_v1"
 GAT = 5.0                         # người lái lệch > GAT m (sau 4 s) về phía lệnh = cảnh rẽ gắt
 THANG = 2.0                       # mô hình lệch về phía lệnh < THANG m = đi thẳng (bỏ rẽ)
 KIEM = "43162b00fe4550b8"         # cảnh đã thấy trong video notebook 10: phải được đếm là "bỏ rẽ"
