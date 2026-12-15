@@ -390,17 +390,23 @@ Dùng để so các lần chạy và chọn λ. Mốc quan trọng: phải cao h
 **Trước khi chạy:** notebook 01 đã chạy với 3 cam (có `frames_CAM_L0.npy`, `frames_CAM_R0.npy` trên Drive).
 Quay về 1 cam: `CAMS = ["CAM_F0"]`, `INIT_FROM = None`, `RUN` khác.
 
-**Mặc định hiện tại: `f3_v2`**, train tiếp từ `f3_v1/best.pt` để sửa lỗi rẽ (notebook 11, 12: mô hình bỏ rẽ hoặc đặt quỹ đạo rẽ
+**Mặc định hiện tại: `f3_v3`** = f3_v2 nhưng **không** lấy thêm cảnh "khó đặt ngang" (`W_MAU_KHO = 1`).
+f3_v2 (notebook 09 trên val): bỏ rẽ + rẽ ngược 25 → 16 cảnh, nhưng cảnh bị đâm 1.5 % → 2.2 %, tăng gần hết ở cảnh dừng / đi chậm
+sau xe khác. Lý do nghi ngờ: cảnh khó đặt ngang chiếm 47.5 % số cảnh, cộng với rẽ gắt thì 77.5 % số lần lấy, cảnh bình thường chỉ
+còn ≈ 22 %. f3_v3 đổi đúng một thứ đó (cảnh bình thường ≈ 60 % số lần lấy) để biết có phải nguyên nhân không.
+
+f3_v2 train tiếp từ `f3_v1/best.pt` để sửa lỗi rẽ (notebook 11, 12: mô hình bỏ rẽ hoặc đặt quỹ đạo rẽ
 lệch ngang; chọn lại quỹ đạo không sửa được). Bốn thay đổi, đều nằm trong `Cfg` (tắt hết = f3_v1):
 
 | Thay đổi | Ô 1 | Vì sao |
 |---|---|---|
 | nhúng lệnh lái vào từng truy vấn quỹ đạo của ⑦ (`E_cmd`, khởi tạo 0 → lúc đầu giống hệt f3_v1) | `CMD_EMBED` | lệnh chỉ là 4 số trong token ego, ⑦ nghe lệnh yếu |
 | lấy cảnh rẽ gắt (người lái lệch > 5 m) nhiều gấp 3 | `W_MAU_RE` | rẽ gắt hiếm (≈ 20 % cảnh) |
-| lấy cảnh "khó đặt ngang" nhiều gấp 2 (≥ 25 % quỹ đạo vocab gần người lái có DAC = 0) | `W_MAU_KHO` | lỗi "rẽ nhưng ra khỏi đường" |
+| lấy cảnh "khó đặt ngang" nhiều gấp 2 (≥ 25 % quỹ đạo vocab gần người lái có DAC = 0); **f3_v3: tắt** | `W_MAU_KHO` | lỗi "rẽ nhưng ra khỏi đường" |
 | L_sub: DAC × 2; L_bev: 0.5 → 1 (kênh mặt đường của ⑧ từ bản đồ, chỉ dùng lúc train) | `SUB_LOSS_W`, `BEV_W` | ⑦ chưa biết chính xác lề đường khi rẽ |
 
-Sau khi train: notebook 09 (dò lại trọng số; mong w_DAC nhỏ hơn 24) → 03 → 04 (Ô 12 so với f3_v1: đặt `SO_VOI = "f3_v1"`) → 11.
+Sau khi train: notebook 09 với `RUN = "f3_v3"` (dò lại trọng số, so với f3_v1 / f3_v2 trên val). Chỉ khi tốt hơn f3_v1 mới chạy
+03 → 04 (Ô 12 so với f3_v1: đặt `SO_VOI = "f3_v1"`) → 11.
 """)
 b.md("## Ô 1. Cấu hình")
 b.code(rf'''
@@ -411,12 +417,12 @@ REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"
 DATA = f"gdrive:navsim_scene/{{FEAT_VER}}/navtrain_50000"   # thư mục notebook 01 đã tạo (thêm đuôi _chi_t nếu 01 dùng THIEU_TM05 = "dung_t")
 CAMS = ["CAM_F0", "CAM_L0", "CAM_R0"]   # 1 cam: ["CAM_F0"]
-RUN = "f3_v2"                     # tên lần chạy; checkpoint ở gdrive:navsim_ckpt/<RUN>  (lần trước: "f3_v1")
+RUN = "f3_v3"                     # tên lần chạy; checkpoint ở gdrive:navsim_ckpt/<RUN>  (các lần trước: "f3_v1", "f3_v2")
 INIT_FROM = "f3_v1/best.pt"       # train tiếp từ mô hình này (f3_v1 khởi tạo từ "f0_v1/best.pt"; None = train từ đầu)
 EPOCHS, BATCH, LR = 8, 64, 1e-4   # f3_v1: 20, 64, 3e-4 (best ở epoch 7); f3_v2 chỉ tinh chỉnh nên ít epoch, LR nhỏ
 # f3_v2 (đặt CMD_EMBED = False, W_MAU_RE = W_MAU_KHO = 1, SUB_LOSS_W = (1, 1, 1, 1, 1), BEV_W = 0.5 để quay về f3_v1)
 CMD_EMBED = True                  # nhúng lệnh lái vào truy vấn quỹ đạo của ⑦
-W_MAU_RE, W_MAU_KHO = 3.0, 2.0    # lấy cảnh rẽ gắt × 3, cảnh khó đặt ngang × 2
+W_MAU_RE, W_MAU_KHO = 3.0, 1.0    # lấy cảnh rẽ gắt × 3; cảnh khó đặt ngang × 1 (f3_v2: × 2 → va chạm tăng)
 SUB_LOSS_W = (1.0, 2.0, 1.0, 1.0, 1.0)   # L_sub: NC, DAC, TTC, EP, C
 BEV_W = 1.0                       # trọng số L_bev (f3_v1: 0.5)
 MAX_HOURS = 11.0                  # Kaggle cắt ở 12 giờ
@@ -2603,7 +2609,7 @@ import numpy as np
 
 REPO = "{REPO}"
 FEAT_VER = "{FEAT_VER}"
-RUN = "f3_v1"                     # lần train cần dò (gdrive:navsim_ckpt/<RUN>); 1 cam: "f0_v1"
+RUN = "f3_v3"                     # lần train cần dò (gdrive:navsim_ckpt/<RUN>); đã dò: "f3_v1", "f3_v2"; 1 cam: "f0_v1"
 CKPT = "best.pt"
 DATA = f"gdrive:navsim_scene/{{FEAT_VER}}/navtrain_50000"   # thư mục dữ liệu notebook 01 (giống notebook 02)
 SO_PHAN = 4                       # kiểm định chéo: chia val thành 4 phần theo log
